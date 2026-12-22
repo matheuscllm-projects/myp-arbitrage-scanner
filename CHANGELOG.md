@@ -1,5 +1,22 @@
 # Changelog
 
+## Sinais contra oferta falsa no Pokémon (2026-12-22)
+
+O scanner Pokémon ganha os dois sinais que DBZ e One Piece já tinham. O preço mínimo do
+TCGplayer (`lowPrice`) já vinha no download e era ignorado. Margem, cortes, câmbio e NM
+não mudam; nenhuma linha some.
+- **Possível lixo:** oferta abaixo de 50% da referência real. Na prática, toda margem
+  acima de 50% passa a pedir conferência.
+- **Referência volátil:** referência e menor anúncio atual divergem mais de 2×, para cima
+  ou para baixo. O menor anúncio pode ser de carta usada: é sinal, não prova.
+- Entrega: esses deals saem dos limpos e vão para a tabela "🚩 preço a validar", com o
+  motivo. Quem também tem dúvida de variante fica só na tabela de variante, com os dois.
+- XLSX: colunas `TCG Low US$`, `⚠️ Possível Lixo` e `⚠️ Ref Volátil` no fim (as outras não
+  mudam de lugar); linhas também na aba "🚨 Validate Manually". Passam pelo aggregate.
+- Valem por acabamento (Normal e Reverse têm menor anúncio próprio) e nunca sobre o
+  preço fallback `.estat-tcg`.
+- Checkpoint v4: `--resume` não reaproveita coleta anterior, que não tem os sinais.
+
 ## Revisão de erros silenciosos + galerias e acabamentos (2026-12-22)
 
 Nada muda na regra de margem, cortes, câmbio ou NM. Tudo coberto por

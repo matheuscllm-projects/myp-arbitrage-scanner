@@ -299,7 +299,7 @@ nunca improvisa um formato diferente.
 
 #### O que o `myp_summary.py` gera (e que você entrega assim, sem mexer)
 
-São até **cinco tabelas de deals** (a de variante a validar, a de suspeitos e a
+São até **seis tabelas de deals** (a de preço a validar, a de variante a validar, a de suspeitos e a
 de fallback só aparecem se houver linhas) — mais uma **seção diagnóstica
 condicional** (`🚨 EN truncation risk`, sobre o universo de cartas, não sobre
 deals; por isso é a única sem coluna Links). **TODAS as tabelas de deals** trazem a coluna **`Carta`**
@@ -310,7 +310,13 @@ deals; por isso é a única sem coluna Links). **TODAS as tabelas de deals** tra
    ```
    | # | Margem % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |
    ```
-2. **🔎 Deals com variante/acabamento TCG a validar** (v5.20, pendencias#10 —
+2. **🚩 Deals com preço a validar** (2026-12-22, preço REAL e versão certa, mas com
+   sinal de oferta falsa, os mesmos do DBZ/OP): `⚠️ Possível Lixo` = oferta abaixo de
+   50% da referência (ou seja, **toda** margem acima de 50% cai aqui);
+   `⚠️ Ref Volátil` = referência × menor anúncio do TCGplayer (`TCG Low US$`)
+   divergindo mais de 2×. **"(validar manualmente)"**; a margem não muda e pode ser
+   um ótimo deal. Mesmas colunas do balde limpo + `Motivo`.
+3. **🔎 Deals com variante/acabamento TCG a validar** (v5.20, pendencias#10 —
    preço REAL tcgcsv, mas o join não achou UM produto/acabamento: número com
    versões Poké Ball/Master Ball sem nome exato, acabamento da oferta MYP que não
    existe no produto, denominador divergente, rótulo `Altered Art`/desconhecido).
@@ -319,19 +325,19 @@ deals; por isso é a única sem coluna Links). **TODAS as tabelas de deals** tra
    ```
    | # | Margem (piso) | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Motivo | Links |
    ```
-3. **⚠️ Deals com flag supranumerário** (`card_num > set_total`, ex. `226/217` —
+4. **⚠️ Deals com flag supranumerário** (`card_num > set_total`, ex. `226/217` —
    raridade dita "Comum" no MYP mas provavelmente IR/SIR/SAR). Marcados
    **"(validar manualmente)"** no título da seção. Colunas:
    ```
    | # | Carta | Edição | MYP R$ | TCG R$ | Margem (suspeita) | Links |
    ```
-4. **🚨 Deals com flag TCG suspect** (preço TCG declarado destoa da última venda —
+5. **🚨 Deals com flag TCG suspect** (preço TCG declarado destoa da última venda —
    mapeamento de carta provavelmente furado). Também **"(validar manualmente)"**.
    Colunas:
    ```
    | # | Carta | Edição | MYP R$ | TCG decl R$ | Última venda R$ | Margem (fake) | Links |
    ```
-5. **⚠️ Deals com preço FALLBACK `.estat-tcg`** (v5.14.3 — preço TCG é estimativa
+6. **⚠️ Deals com preço FALLBACK `.estat-tcg`** (v5.14.3 — preço TCG é estimativa
    do MYP, **não** o real do TCGplayer; margem pode ser ILUSÓRIA). Saem do balde
    limpo de propósito; **"(validar manualmente)"**. Desde a v5.15 o CI usa
    `--tcg-source tcgcsv` e entrega preço REAL — um deal só cai neste balde
@@ -361,9 +367,9 @@ Significado das colunas:
 
 #### Mostre TODOS os deals — nada de amostra curada
 
-A entrega traz **todos** os deals de cada bucket (limpos / variante a validar /
+A entrega traz **todos** os deals de cada bucket (limpos / preço a validar / variante a validar /
 supranumerário / suspeito / fallback), **não** uma seleção curada de "os
-melhores". Os buckets variante a validar, supranumerário, suspeito e fallback
+melhores". Os buckets preço a validar, variante a validar, supranumerário, suspeito e fallback
 **sempre** vão marcados como **"validar manualmente"** com o caveat de que a margem pode ser falsa (mapeamento de carta
 errado / variante misclassificada / preço estimado). Você reporta margem, flags
 e fontes; **a decisão de comprar é do operador** — não rankeie "BUY NOW" nem
@@ -397,7 +403,8 @@ O XLSX/CSV continua com **colunas separadas e URLs cruas** (`Card Name`, `Editio
 18ª coluna — é de onde a entrega lê o link TCGplayer, e que o scanner integrado
 consome). **v5.20:** as 18 colunas legadas não mudam de ordem; depois de `TCG URL`
 vêm `MYP Finish`, `TCG Finish`, `TCG Product ID`, `TCG Product Name`,
-`Match Status` (`VERIFIED`/`REVIEW`) e `Match Reason` — e, com `TCG Product ID`,
+`Match Status` (`VERIFIED`/`REVIEW`) e `Match Reason`; no fim, `ROI aquisição %`,
+`TCG Low US$`, `⚠️ Possível Lixo` e `⚠️ Ref Volátil`. Com `TCG Product ID`,
 o `TCG URL` aponta o **produto exato** (`tcgplayer.com/product/<id>`) cujo preço
 entrou na margem. Todo consumidor lê por NOME (contrato travado em teste). O formato composto (`Carta` + `Links` clicáveis) **só** existe na tabela
 markdown de entrega que o `myp_summary.py` produz. Ou seja: o XLSX é o insumo; a

@@ -105,7 +105,10 @@ MIN_EDITIONS_EXPECTED = 200      # v5.4 C2: catalog scrape sanity floor (~326 es
 # inatividade e mata o processo — mas o disco sobrevive. Salvando o progresso por
 # edição (cards + edições já feitas) num sidecar `<output>.resume.json`, um
 # `--resume` retoma de onde parou em vez de perder horas de scan.
-CHECKPOINT_VERSION = 3  # v3: margem sobre a VENDA
+# Guardas contra oferta falsa (valem para Pokémon, DBZ e One Piece):
+JUNK_RATIO = 0.5            # oferta MYP < 50% da ref = possível lixo → validar
+VOLATILE_REF_RATIO = 2.0    # ref vs menor anúncio TCG divergindo >2× → validar
+CHECKPOINT_VERSION = 4  # v4: sinais de preço (menor anúncio TCG); v3: margem sobre a VENDA
 # Checkpoint serve pra retomar a coleta EM ANDAMENTO, nunca a de outro dia: as
 # linhas restauradas saem com o preço (oferta, TCG e câmbio) de quando foram
 # lidas. Um grupo leva ~2h30; acima deste limite, `--resume` recomeça do zero.
@@ -1059,6 +1062,37 @@ class CardData:
     tcg_product_name: str = ""                   # nome do produto no tcgcsv
     match_status: str = ""
     match_reason: str = ""
+    # Sinais contra oferta falsa (só com preço REAL; mesmos do DBZ/OP). Não mudam
+    # a margem: tiram a linha dos "deals limpos" e mostram o motivo.
+    tcg_low_usd: Optional[float] = None          # menor anúncio atual no TCGplayer
+    flag_lixo: bool = False                      # oferta < 50% da referência
+    flag_ref_volatil: bool = False               # referência × menor anúncio > 2×
+
+
+def positive_float(v) -> Optional[float]:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def ref_volatile(market_usd: Optional[float], low_usd: Optional[float]) -> bool:
+    """Menor anúncio ATUAL do TCGplayer diverge da referência em >2× (qualquer
+    direção) = referência instável → a linha vai para validação. O menor anúncio
+    pode ser de carta usada: é sinal, não prova."""
+    if not market_usd or not low_usd or market_usd <= 0 or low_usd <= 0:
+        return False
+    ratio = max(market_usd, low_usd) / min(market_usd, low_usd)
+    return ratio > VOLATILE_REF_RATIO
+
+
+def price_signals(price_brl: float, ref_brl: float, ref_usd: float,
+                  low_usd: Optional[float]) -> dict:
+    """Campos de sinal do CardData para UMA oferta × UMA referência real."""
+    return {"tcg_low_usd": low_usd,
+            "flag_lixo": price_brl < JUNK_RATIO * ref_brl,
+            "flag_ref_volatil": ref_volatile(ref_usd, low_usd)}
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1131,6 +1165,8 @@ class MYPScraper:
         self._tcgcsv_groups: Optional[list] = None   # cache de /groups (1× por run)
         # cids cuja referência é `mid` (sem preço de mercado) — ver _ref_is_mid.
         self._mid_ref_cids: set[str] = set()
+        # cid → menor anúncio (US$) da variante que deu o preço (rota pokemontcg.io).
+        self._ptcg_low: dict[str, Optional[float]] = {}
         # Ressalvas de cobertura da run → write_status → topo do summary.
         self.coverage_warnings: list[str] = []
         self._failed_pages: dict[str, str] = {}   # url → ressalva (sai se reler)
@@ -1217,6 +1253,8 @@ class MYPScraper:
             # sem match único (variante/acabamento/denominador) → ref conservadora.
             "tcgcsv_match_verified": 0,
             "tcgcsv_match_review": 0,
+            "price_junk_flags": 0,      # oferta < 50% da referência real
+            "ref_volatile_flags": 0,    # referência × menor anúncio TCG > 2×
             "finish_variant_deals": 0,  # deals achados em outro acabamento da mesma carta
             "t_editions_total": 0.0,  # tempo de parede por edição, acumulado (s)
         }
@@ -1734,6 +1772,7 @@ class MYPScraper:
                 break
             if self._ref_is_mid(prices):
                 self._mid_ref_cids.add(cid)
+            self._ptcg_low[cid] = self._low_of_ref(prices)
             return self._min_tcg_usd(prices)
         finally:
             self._stats["t_ptcg_total"] += time.perf_counter() - _t0
@@ -1832,6 +1871,16 @@ class MYPScraper:
                 vals.append((float(v), not p.get("market")))
         return bool(vals) and min(vals)[1]
 
+    @staticmethod
+    def _low_of_ref(prices: dict) -> Optional[float]:
+        """Menor anúncio (`low`) da MESMA variante escolhida por `_min_tcg_usd`."""
+        vals = []
+        for p in (prices or {}).values():
+            v = p.get("market") or p.get("mid")
+            if v and float(v) > 0:
+                vals.append((float(v), positive_float(p.get("low"))))
+        return min(vals, key=lambda x: x[0])[1] if vals else None
+
     def _prefill_ptcg_set(self, setcode: str) -> None:
         """v5.12: pré-carrega os preços TCGplayer do SET inteiro numa tacada
         (`GET /v2/cards?q=set.id:<setcode>`, paginado), populando `_ptcg_cache`.
@@ -1881,6 +1930,7 @@ class MYPScraper:
                 if cid not in self._ptcg_cache:
                     tp = (card.get("tcgplayer") or {}).get("prices") or {}
                     self._ptcg_cache[cid] = self._min_tcg_usd(tp)
+                    self._ptcg_low[cid] = self._low_of_ref(tp)
                     if self._ref_is_mid(tp):
                         self._mid_ref_cids.add(cid)
                     cached += 1
@@ -1988,7 +2038,8 @@ class MYPScraper:
             # por _min_tcg_usd ({market, mid}) — fonte ÚNICA de seleção de preço.
             sub = r.get("subTypeName") or f"_{len(by_pid[pid])}"
             by_pid[pid][sub] = {"market": r.get("marketPrice"),
-                                "mid": r.get("midPrice")}
+                                "mid": r.get("midPrice"),
+                                "low": r.get("lowPrice")}
 
         cached = 0
         candidates: dict[str, list[dict]] = {}
@@ -2025,6 +2076,8 @@ class MYPScraper:
                 "den": int(den_raw) if den_raw.isdigit() else None,
                 "prices": prices_by_sub,
                 "mid_subs": mid_subs,
+                "lows": {sub: positive_float(pobj.get("low"))
+                         for sub, pobj in (by_pid.get(pid) or {}).items()},
             })
             # Cache legado (1º produto com preço vence; menor entre subtypes):
             # só alimenta o gate de paginação e cids SEM candidatos — o preço da
@@ -2034,6 +2087,7 @@ class MYPScraper:
                 continue
             if cid not in self._ptcg_cache or self._ptcg_cache[cid] is None:
                 self._ptcg_cache[cid] = usd
+                self._ptcg_low[cid] = self._low_of_ref(by_pid.get(pid))
                 self._tcgcsv_cids.add(cid)
                 cached += 1
         return cached, candidates
@@ -2115,6 +2169,7 @@ class MYPScraper:
             if cand and sub in cand.get("mid_subs", ()):
                 status, reason = "REVIEW", f"{reason}; {MID_REF_NOTE}"
             return {"status": status, "usd": usd,
+                    "low": cand.get("lows", {}).get(sub) if cand else None,
                     "product_id": cand["product_id"] if cand else None,
                     "product_name": cand["name"] if cand else "",
                     "finish": sub or "", "reason": reason}
@@ -2528,6 +2583,13 @@ class MYPScraper:
             if real_brl is not None:
                 card.tcg_player_price = real_brl
                 card.tcg_real_usd = real_brl / self.fx_usd_brl
+                low = (quote["low"] if quote is not None else
+                       self._ptcg_low.get(self._cid_for(card.name, edition_name)))
+                for k, v in price_signals(card.myp_lowest_en_nm, real_brl,
+                                          card.tcg_real_usd, low).items():
+                    setattr(card, k, v)
+                self._stats["price_junk_flags"] += card.flag_lixo
+                self._stats["ref_volatile_flags"] += card.flag_ref_volatil
                 # v5.15: rótulo de proveniência — 'tcgcsv' ou 'pokemontcg.io'
                 # (ambos REAIS). `tcg_from_real` segue contando TODO preço real
                 # (a métrica de honestidade não distingue a rota); `tcg_from_tcgcsv`
@@ -2696,7 +2758,10 @@ class MYPScraper:
                 myp_finish=finish_label_display(label), tcg_finish=q["finish"],
                 tcg_product_id=q["product_id"], tcg_product_name=q["product_name"],
                 match_status="VERIFIED",
-                match_reason=f"{q['reason']}; {OTHER_FINISH_NOTE}"))
+                match_reason=f"{q['reason']}; {OTHER_FINISH_NOTE}",
+                **price_signals(price, ref, q["usd"], q["low"])))
+            self._stats["price_junk_flags"] += out[-1].flag_lixo
+            self._stats["ref_volatile_flags"] += out[-1].flag_ref_volatil
             self._stats["finish_variant_deals"] += 1
         return out
 
@@ -3012,6 +3077,8 @@ class MYPScraper:
         log.info(f"        ↳ match tcgcsv por produto/acabamento (v5.20): "
                  f"VERIFIED={self._stats['tcgcsv_match_verified']} | "
                  f"REVIEW={self._stats['tcgcsv_match_review']} (ref conservadora, validar)")
+        log.info(f"      Sinais de preço: possível lixo={self._stats['price_junk_flags']} | "
+                 f"referência volátil={self._stats['ref_volatile_flags']} (validar)")
         log.info(f"      TCG fallback .estat-tcg MYP (v5.11): {self._stats['tcg_from_myp_fallback']}")
         # v5.13 (Iteração #2): por que caiu no fallback (raiz dos falso-positivos).
         # unmapped_set é o balde mais fixável: 1 setcode cobre o set inteiro.
@@ -3109,15 +3176,19 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
         "MYP Finish", "TCG Finish", "TCG Product ID", "TCG Product Name",
         "Match Status", "Match Reason",
         COL_ROI,   # informativo; no fim p/ não deslocar as colunas por posição
+        # Sinais contra oferta falsa (mesmos nomes de coluna do DBZ/OP).
+        "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
     ]
     widths = [38, 32, 16, 16, 16, 12, 14, 17, 11, 13, 10, 11, 14, 14, 14, 55, 16, 55,
-              14, 16, 14, 40, 13, 70, 14]
+              14, 16, 14, 40, 13, 70, 14, 12, 14, 14]
     PRICE_COLS = {4, 5, 8, 10}      # MYP EN NM, TCG Player, Last Sale, Diff
     MYP_PRICE_COL = 4               # v5.8.8: hyperlink → página produto MYP
     TCG_PRICE_COL = 5               # v5.8.8: hyperlink → busca TCGplayer por nome
     TCG_SOURCE_COL = 7              # v5.14: fonte do preço (real/fallback)
     MARGIN_COL = 9
     ROI_COL = headers.index(COL_ROI) + 1   # informativo, no fim (derivado do cabeçalho)
+    LOW_COL = headers.index("TCG Low US$") + 1
+    SIGNAL_COLS = (LOW_COL + 1, LOW_COL + 2)   # possível lixo / ref volátil
     EN_TRUNC_COL = 12
     TCG_SUSPECT_COL = 13
     SINGLE_SELLER_COL = 14
@@ -3181,6 +3252,9 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
             card.myp_finish, card.tcg_finish, card.tcg_product_id,
             card.tcg_product_name, card.match_status, card.match_reason,
             card.roi_pct,
+            card.tcg_low_usd,
+            "⚠️ LIXO?" if card.flag_lixo else "",
+            "⚠️ VOLÁTIL" if card.flag_ref_volatil else "",
         ]
         USD_COL = 6  # v5.11.1: "TCG US$" — formato USD, não BRL
         for col, v in enumerate(vals, 1):
@@ -3189,7 +3263,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
             c.border = border
             if col in PRICE_COLS:
                 c.number_format = '#,##0.00'
-            if col == USD_COL and v is not None:
+            if col in (USD_COL, LOW_COL) and v is not None:
                 c.number_format = '"US$"#,##0.00'
             if col == MYP_PRICE_COL and v is not None and card.product_url:
                 c.hyperlink = card.product_url
@@ -3228,6 +3302,9 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
                 c.fill = yellow_fill
                 c.alignment = Alignment(horizontal="center")
             if col == COLLECTOR_COL and card.oversized_collector_risk:
+                c.fill = yellow_fill
+                c.alignment = Alignment(horizontal="center")
+            if col in SIGNAL_COLS and v:
                 c.fill = yellow_fill
                 c.alignment = Alignment(horizontal="center")
             if col == MATCH_STATUS_COL and card.match_status:
@@ -3298,12 +3375,15 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     #   - v5.8.5 (2026-05-19): oversized_collector_risk SOZINHO permanece em Deals,
     #     mas combinado com single_en_seller_risk aparece aqui (variant +
     #     idioma duvidoso = JP-mislabeled-as-EN). Mantém escopo enxuto.
+    #   - deals com sinal de oferta falsa (possível lixo / referência volátil)
     ws_val = wb.create_sheet("🚨 Validate Manually")
     write_headers(ws_val)
     validate = sorted(
         [c for c in cards
          if c.en_truncation_risk
          or c.single_en_seller_risk
+         or ((c.flag_lixo or c.flag_ref_volatil)
+             and margem_passa(c.margin_pct, threshold))
          or (c.oversized_collector_risk and c.single_en_seller_risk)],
         key=lambda x: x.margin_pct or -999, reverse=True,
     )
@@ -3354,7 +3434,8 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=9, column=2, value=len(review_deals)).font = normal
 
     ws3.cell(row=10, column=1, value="Top 10 Deals:").font = Font(bold=True, size=12, name="Arial")
-    for i, d in enumerate(deals[:10], 11):
+    top10 = [d for d in deals if not (d.flag_lixo or d.flag_ref_volatil)][:10]
+    for i, d in enumerate(top10, 11):
         ws3.cell(row=i, column=1, value=d.name).font = normal
         margin_cell = ws3.cell(row=i, column=2, value=f"{d.margin_pct*100:.1f}% — R${d.margin_brl:,.2f}")
         margin_cell.font = bold_green
