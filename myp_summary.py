@@ -13,7 +13,7 @@ Uso:
 """
 from __future__ import annotations
 
-from chat_format import reference_price
+from chat_format import reference_price, status_banner
 from margin import COL_MARGEM, COL_ROI, margem_passa, require_new_margin
 
 import argparse
@@ -36,8 +36,11 @@ from openpyxl import load_workbook
 # se o módulo do scanner não estiver importável (ex.: teste isolado), o link
 # TCG some mas o resto da tabela segue.
 try:
-    from myp_arbitrage_scanner import tcg_direct_url, tcg_search_url
+    from myp_arbitrage_scanner import (
+        OTHER_FINISH_NOTE, tcg_direct_url, tcg_search_url)
 except Exception:  # pragma: no cover - fallback defensivo
+    OTHER_FINISH_NOTE = "OUTRO acabamento"
+
     def tcg_direct_url(name, edition, oversized_collector_risk=False):
         return None
 
@@ -147,6 +150,17 @@ def md_cell(s) -> str:
     if s is None:
         return ""
     return str(s).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
+def carta_versao(c: dict) -> str:
+    """Coluna `Carta` + acabamento, quando ele decide QUAL oferta comprar: a
+    página MYP mistura versões, e a linha pode não ser a oferta mais barata dela."""
+    label = md_cell(carta_label(c.get("Card Name")))
+    finish = str(c.get("TCG Finish") or "").strip()
+    if finish and ("reverse" in finish.lower()
+                   or OTHER_FINISH_NOTE in str(c.get("Match Reason") or "")):
+        label += f" — versão {md_cell(finish)}"
+    return label
 
 
 def fmt_brl(v) -> str:
@@ -271,8 +285,14 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     # entre os candidatos). Preço é real, mas a variante precisa de validação
     # → sai do balde limpo e vai pro balde dedicado `deals_review`. XLSX antigo
     # (sem a coluna) → nunca REVIEW (comportamento legado).
+    # 1 só vendedor EN + páginas de vendedores não lidas: a planilha já tirava
+    # da aba de deals (possível carta em outro idioma); a entrega mostrava como limpo.
+    def _is_unsure_seller(c) -> bool:
+        return bool(c.get("⚠️ Single Seller")) and bool(c.get("⚠️ EN Trunc"))
+
     def _is_review(c) -> bool:
-        return str(c.get("Match Status") or "").strip().upper() == "REVIEW"
+        return (str(c.get("Match Status") or "").strip().upper() == "REVIEW"
+                or _is_unsure_seller(c))
 
     deals_clean = [
         c for c in deals_sorted
@@ -316,6 +336,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     lines.append("")
     lines.append(f"# MYP Scan {scan_type_label} — {today}")
     lines.append("")
+    lines.extend(status_banner(xlsx_path))
 
     # Stats line
     total = summary_data.get("Total EN Cards", len(all_cards))
@@ -400,7 +421,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         lines.append(f"**Artifact XLSX:** [`myp-{args.type}-consolidated-{args.run_id}`](https://github.com/{args.repo}/actions/runs/{args.run_id})")
         lines.append("")
 
-    # ── Top 50 deals limpos — FORMATO DE ENTREGA (links clicáveis) ──
+    # ── Deals limpos (todos) — FORMATO DE ENTREGA (links clicáveis) ──
     # v5.11.1 (2026-06-09): formato aprovado pelo operador (espelha a entrega do
     # scanner COMC). Colunas:
     #   # | Margem % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links
@@ -421,7 +442,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         lines.append("|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|")
         for i, c in enumerate(deals_clean, 1):
             name = c.get("Card Name")
-            carta = md_cell(carta_label(name))
+            carta = carta_versao(c)
             ed = md_cell((c.get("Edition") or "").strip())
             rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
             myp = fmt_brl(c.get("MYP EN NM (R$)"))
@@ -454,13 +475,15 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
                      "acabamento da oferta MYP não casou um só acabamento do produto. A "
                      "referência usada é a **versão mais barata** (margem = piso, nunca "
                      "inflada). **Antes de operar:** confira no Link TCG se a versão/"
-                     "acabamento é o da oferta — o motivo está na coluna Motivo.")
+                     "acabamento é o da oferta — o motivo está na coluna Motivo. Se o Motivo "
+                     "disser **ref = mid**, não há preço de venda: a referência é a mediana "
+                     "dos anúncios e a margem **não** é piso.")
         lines.append("")
         lines.append("| # | Margem venda (piso) | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Motivo | Links |")
         lines.append("|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|---|")
         for i, c in enumerate(deals_review, 1):
             name = c.get("Card Name")
-            carta = md_cell(carta_label(name))
+            carta = carta_versao(c)
             ed = md_cell((c.get("Edition") or "").strip())
             rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
             myp = fmt_brl(c.get("MYP EN NM (R$)"))
@@ -468,7 +491,11 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
             margin = fmt_pct(c.get(COL_MARGEM))
             diff = fmt_brl(c.get("Diff (R$)"))
             qty = c.get("NM Sellers") or 0
-            motivo = md_cell((c.get("Match Reason") or "").strip()) or "—"
+            motivos = [(c.get("Match Reason") or "").strip()]
+            if _is_unsure_seller(c):
+                motivos.insert(0, "só 1 vendedor em inglês e lista de vendedores lida "
+                                  "pela metade: confira o idioma na oferta")
+            motivo = md_cell("; ".join(x for x in motivos if x)) or "—"
             links = delivery_links(
                 c.get("URL"), name, ed,
                 oversized=bool(c.get("⚠️ COLLECTOR#")),
@@ -499,7 +526,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         lines.append("|---|---|---|---:|---:|---:|---|")
         for i, c in enumerate(deals_supranum, 1):
             name = c.get("Card Name")
-            carta = md_cell(carta_label(name))
+            carta = carta_versao(c)
             ed = md_cell((c.get("Edition") or "")[:30])
             myp = fmt_brl(c.get("MYP EN NM (R$)"))
             tcg = reference_price(fmt_brl(c.get("TCG Player (R$)")), c.get("TCG URL") if _is_real(c) else c.get("URL"))
@@ -528,7 +555,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         lines.append("|---|---|---|---:|---:|---:|---:|---|")
         for i, c in enumerate(deals_suspect, 1):
             name = c.get("Card Name")
-            carta = md_cell(carta_label(name))
+            carta = carta_versao(c)
             ed = md_cell((c.get("Edition") or "")[:30])
             myp = fmt_brl(c.get("MYP EN NM (R$)"))
             tcg = reference_price(fmt_brl(c.get("TCG Player (R$)")), c.get("TCG URL") if _is_real(c) else c.get("URL"))
@@ -562,7 +589,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         lines.append("|---|---:|---:|---:|---:|---|---|---|---|---:|---|")
         for i, c in enumerate(deals_fallback, 1):
             name = c.get("Card Name")
-            carta = md_cell(carta_label(name))
+            carta = carta_versao(c)
             ed = md_cell((c.get("Edition") or "").strip())
             rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
             myp = fmt_brl(c.get("MYP EN NM (R$)"))
@@ -590,7 +617,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         lines.append("")
         lines.append("| Carta | Edição | MYP R$ reportado | TCG R$ |")
         lines.append("|---|---|---:|---:|")
-        for c in truncations[:50]:
+        for c in truncations:
             name = md_cell((c.get("Card Name") or "")[:55])
             ed = md_cell((c.get("Edition") or "")[:30])
             myp = fmt_brl(c.get("MYP EN NM (R$)"))

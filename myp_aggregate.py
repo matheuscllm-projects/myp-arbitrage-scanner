@@ -40,7 +40,7 @@ if (sys.stdout.encoding or "").lower() != "utf-8":
 from openpyxl import load_workbook
 
 # Reusa CardData + generate_xlsx do scanner (single source of truth)
-from myp_arbitrage_scanner import CardData, generate_xlsx
+from myp_arbitrage_scanner import CardData, generate_xlsx, read_status, write_status
 from margin import COL_MARGEM, COL_ROI, require_new_margin
 
 logging.basicConfig(
@@ -199,13 +199,23 @@ def main() -> int:
         log.info(f"  • {p}")
 
     all_cards: list[CardData] = []
+    worst = "incomplete"
+    problems: list[str] = []   # chunk parcial/ilegível → aviso na entrega
     for p in paths:
+        st = read_status(p)
+        if st:
+            if st.get("status") in ("partial", "failed") and worst != "failed":
+                worst = st["status"]
+            problems += [f"{p.name}: {w}" for w in
+                         (st.get("warnings") or [st.get("reason") or "coleta incompleta"])]
         try:
             chunk_cards = load_chunk_cards(p)
         except ValueError as e:  # chunk em formato antigo: recusa explícita, sem traceback
             log.error(f"Chunk recusado: {p} — {e}")
             return 1
         log.info(f"  {p.name}: {len(chunk_cards)} cards")
+        if not chunk_cards:
+            problems.append(f"{p.name}: sem nenhuma carta (ausente, ilegível ou vazio)")
         all_cards.extend(chunk_cards)
 
     # Dedupe por product_url (defensivo — interleaved chunks NÃO deveriam
@@ -215,7 +225,9 @@ def main() -> int:
     deduped: list[CardData] = []
     duplicates = 0
     for c in all_cards:
-        key = c.product_url or f"{c.name}|{c.edition}"
+        # mesma página pode render mais de um acabamento (versões distintas)
+        key = (f"{c.product_url or f'{c.name}|{c.edition}'}"
+               f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
         if key in seen_urls:
             duplicates += 1
             continue
@@ -232,6 +244,7 @@ def main() -> int:
         return 1
 
     generate_xlsx(deduped, args.output, args.threshold)
+    write_status(args.output, problems, status=worst)
     log.info(f"OK consolidated XLSX: {args.output}")
     return 0
 

@@ -1186,7 +1186,8 @@ def test_scan_resume_skips_done_editions():
         json.dump({"version": CHECKPOINT_VERSION,
                    "context": dict(editions=None, max_editions=0, max_products=0,
                                    chunk_index=0, chunk_total=1, threshold=0.3,
-                                   min_price=50.0, tcg_source="auto"),
+                                   min_price=50.0, tcg_source="auto",
+                                   min_en_sellers=2),
                    "cards": [{"name": "Done (1/100)", "myp_lowest_en_nm": 100.0,
                               "tcg_player_price": 200.0, "margin_pct": 1.0}],
                    "done_editions": ["u1"], "stats": {}}, f)

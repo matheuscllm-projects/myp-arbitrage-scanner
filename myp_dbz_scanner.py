@@ -93,8 +93,16 @@ from myp_arbitrage_scanner import (
     MAX_EDITION_PAGES,
     OVERSIZED_TITLE_RE,
     MYPScraper,
+    PageFailed,
+    ScanInterrupted,
+    checkpoint_age_hours,
+    checkpoint_stale,
     fetch_usd_brl,
     log,
+    marketplace_hides_en,
+    tcgcsv_get,
+    threshold_label,
+    write_status,
 )
 from margin import COL_MARGEM, COL_ROI, margem_passa, margem_venda, roi
 
@@ -523,15 +531,8 @@ def _tcgcsv_json(session, url: str, cache_file: Optional[Path],
                 return json.loads(cache_file.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 pass  # cache corrompido → refetch
-    try:
-        r = session.get(url, headers={"User-Agent": TCGCSV_DBZ_USER_AGENT},
-                        timeout=30)
-        if r.status_code != 200:
-            log.warning(f"tcgcsv {url} → HTTP {r.status_code}")
-            return None
-        data = r.json()
-    except Exception as e:  # noqa: BLE001 — rede/JSON: reporta e segue
-        log.warning(f"tcgcsv {url} falhou: {e!r}")
+    data = tcgcsv_get(session, url, TCGCSV_DBZ_USER_AGENT, timeout=30)
+    if data is None:
         return None
     if cache_file is not None:
         try:
@@ -552,7 +553,7 @@ def build_category_index(session, cat: int, cache_dir: Optional[Path],
              lows, cat, group_id, group_name, group_special}.
     Produtos SEM Number (selados/acessórios) ficam fora — regra provada no
     dbs_scanner da frota (todo produto sem número era selado)."""
-    out = {"groups": [], "by_code": {}, "by_group": {}}
+    out = {"groups": [], "by_code": {}, "by_group": {}, "failed_groups": set()}
     groups = _tcgcsv_json(session, f"{TCGCSV_DBZ_BASE}/{cat}/groups",
                           cache_dir / f"groups_{cat}.json" if cache_dir else None,
                           cache_hours)
@@ -574,6 +575,8 @@ def build_category_index(session, cat: int, cache_dir: Optional[Path],
         prices = _tcgcsv_json(session, f"{TCGCSV_DBZ_BASE}/{cat}/{gid}/prices",
                               cache_dir / f"prices_{cat}_{gid}.json" if cache_dir else None,
                               cache_hours)
+        if prods is None or prices is None:
+            out["failed_groups"].add(gid)
         for p in (prods or {}).get("results", []):
             ext = {e.get("name"): e.get("value")
                    for e in (p.get("extendedData") or [])}
@@ -687,6 +690,8 @@ class MYPDbzScraper(MYPScraper):
                          tcg_source="tcgcsv")
         self.sections = sections
         self.tcg_cache_dir = tcg_cache_dir
+        self._started_at = time.time()
+        self._resume_context: Optional[dict] = None
         self.cache_hours = cache_hours
         self.dbz_cards: list[DbzCardData] = []
         self.semref: list[SemRefRow] = []
@@ -791,6 +796,10 @@ class MYPDbzScraper(MYPScraper):
             if new_count == 0:
                 break
             page += 1
+        else:
+            self._warn_coverage(
+                f"edição {edition_url.rstrip('/').split('/')[-1]}: lidas só as "
+                f"primeiras {MAX_PAGES_PER_EDITION} páginas de produtos")
         return product_urls
 
     # ── página de produto ──
@@ -862,18 +871,17 @@ class MYPDbzScraper(MYPScraper):
             if st["jumbo"]:
                 self._stats["jumbo_rows_filtered"] += st["jumbo"]
 
-        TABLE_CAP = 15
-        lowest_seen = min(en_prices) if en_prices else None
-        gate = False
-        if lowest_seen is not None:
-            for ts in per_table:
-                if (ts["rows"] >= TABLE_CAP and ts["en"] == 0
-                        and 0 < ts["max_price"] < lowest_seen):
-                    gate = True
-                    break
+        max_seller_page = self._max_seller_page(soup)
+        # sem nenhum EN na página 1 também pagina, se ainda couber deal (ver
+        # marketplace_hides_en) — antes a carta sumia como "sem vendedor EN".
+        max_buy = (ref_chosen[1] * fx_usd_brl * (1 - self.margin_threshold)
+                   if ref_chosen else 0.0)
+        gate = marketplace_hides_en(
+            per_table, min(en_prices) if en_prices else None,
+            max_buy if max_buy >= self.min_price else 0.0)
 
         truncation_risk = False
-        max_seller_page = self._max_seller_page(soup)
+        too_expensive = False   # parou porque nenhum EN adiante daria deal
         # cost-gate com a REF real (sem ref → linha é validação manual de
         # qualquer jeito; não paginamos, mas registramos o risco).
         can_be_deal = bool(ref_chosen and ref_chosen[1] * fx_usd_brl >= self.min_price)
@@ -886,7 +894,7 @@ class MYPDbzScraper(MYPScraper):
             log.info(f"  📄 Paginando marketplace de {display or url} "
                      f"(2..{pages} de {max_seller_page})")
             for pg in range(2, pages + 1):
-                page_soup = self._get(f"{url}?estoque-outros-page={pg}")
+                page_soup = self._get_seller_page(url, pg)
                 if page_soup is None:
                     truncation_risk = True
                     self._stats["seller_page_fetch_failures"] += 1
@@ -903,11 +911,17 @@ class MYPDbzScraper(MYPScraper):
                 if pst["jumbo"]:
                     self._stats["jumbo_rows_filtered"] += pst["jumbo"]
                 self._stats["seller_pages_followed"] += 1
+                if not en_prices and pst["max_price"] > max_buy:
+                    too_expensive = True
+                    break   # preço crescente: nenhum EN adiante dá deal
             if max_seller_page > MAX_SELLER_PAGES:
                 truncation_risk = True
 
         if not en_prices:
             self._stats["skipped_no_en_sellers"] += 1
+            if truncation_risk and not too_expensive:
+                self._warn_coverage(f"vendedores não lidos até o fim, pode haver oferta "
+                                    f"em inglês: {display or url} ({url})")
             return None
         lowest_en = min(en_prices)
         if lowest_en < self.min_price:
@@ -969,6 +983,11 @@ class MYPDbzScraper(MYPScraper):
                 "semref": [asdict(s) for s in self.semref],
                 "done_editions": sorted(done),
                 "stats": self._stats,
+                "context": self._resume_context,
+                "started_at": self._started_at,
+                "saved_at": time.time(),
+                "coverage_warnings": self.coverage_warnings,
+                "failed_pages": self._failed_pages,
             }
             tmp = f"{path}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -987,6 +1006,18 @@ class MYPDbzScraper(MYPScraper):
         if data.get("version") != DBZ_CHECKPOINT_VERSION:
             log.warning(f"  ⚠️ Checkpoint {path} de versão antiga — ignorando.")
             return set()
+        if data.get("context") != self._resume_context:
+            log.warning(f"  ⚠️ Checkpoint {path} é de outro escopo — coleta nova.")
+            return set()
+        stale = checkpoint_stale(path, data)
+        if stale:
+            log.warning(f"  ⚠️ Checkpoint {path}: {stale}. Preço velho não conta "
+                        f"como atual — coleta nova, do zero.")
+            return set()
+        self._started_at = time.time() - checkpoint_age_hours(path, data) * 3600
+        for w in data.get("coverage_warnings") or []:
+            self._warn_coverage(w)
+        self._failed_pages.update(data.get("failed_pages") or {})
         cfields = DbzCardData.__dataclass_fields__
         sfields = SemRefRow.__dataclass_fields__
         self.dbz_cards = [DbzCardData(**{k: v for k, v in c.items() if k in cfields})
@@ -1004,6 +1035,14 @@ class MYPDbzScraper(MYPScraper):
                  max_editions: int = 0, max_products: int = 0,
                  resume: bool = False, checkpoint_path: Optional[str] = None
                  ) -> tuple[list[DbzCardData], list[SemRefRow]]:
+        self._started_at = time.time()
+        self.coverage_warnings = []
+        self._failed_pages, self._failed_streak = {}, 0
+        self._resume_context = dict(editions=edition_filter, sections=sections_filter, max_editions=max_editions,
+                                    max_products=max_products,
+                                    min_price=self.min_price,
+                                    min_en_sellers=self.min_en_sellers,
+                                    threshold=self.margin_threshold)
         log.info("═" * 60)
         log.info("  MYP DBZ Arbitrage Scanner (Dragon Ball — paralelo ao Pokémon)")
         log.info(f"  Threshold: {self.margin_threshold * 100:.0f}% | EN only | NM only")
@@ -1026,6 +1065,17 @@ class MYPDbzScraper(MYPScraper):
                 "Índice tcgcsv vazio nas categorias 80/27 — sem referência "
                 "de preço não há scan honesto (nunca inventar preço).")
 
+        for section, cat in sections:
+            if not self.indices[cat].get("by_code"):
+                self._warn_no_tcgcsv(f"a seção {SECTION_LABELS.get(section, section)} inteira")
+
+        # antes do catálogo: se ele falhar, o parcial sai com o que já foi lido
+        done: set = set()
+        if resume and checkpoint_path and os.path.exists(checkpoint_path):
+            done = self._load_dbz_checkpoint(checkpoint_path)
+            log.info(f"  ⏯️ Resume: {len(done)} edições feitas, "
+                     f"{len(self.dbz_cards)} cards restaurados.")
+
         editions: list[dict] = []
         for section, _cat in sections:
             editions.extend(self.get_section_editions(section))
@@ -1045,14 +1095,15 @@ class MYPDbzScraper(MYPScraper):
             if not editions:
                 log.warning("Nenhuma edição casou o filtro!")
                 return [], []
+            missing = [f for f in edition_filter if not any(
+                f.lower().strip() in f"{ed['title']} {ed.get('myp_code') or ''}".lower()
+                for ed in editions)]
+            if missing:
+                log.warning(f"  ⚠️ Filtro(s) sem edição no MYP: {', '.join(missing)}")
+                self._warn_coverage("edições pedidas que não foram achadas no MYP: "
+                                    + ", ".join(missing))
         if max_editions:
             editions = editions[:max_editions]
-
-        done: set = set()
-        if resume and checkpoint_path and os.path.exists(checkpoint_path):
-            done = self._load_dbz_checkpoint(checkpoint_path)
-            log.info(f"  ⏯️ Resume: {len(done)} edições feitas, "
-                     f"{len(self.dbz_cards)} cards restaurados.")
 
         cat_by_section = dict(self.sections)
         for i, ed in enumerate(editions):
@@ -1071,7 +1122,17 @@ class MYPDbzScraper(MYPScraper):
             log.info(f"\n[{i + 1}/{len(editions)}] 📦 [{ed['section']}] "
                      f"{ed['title']} [{ed.get('myp_code') or '—'}]"
                      f"{f' → group {group_id}' if group_id else ''}")
-            product_urls = self.get_section_products(ed["url"], ed["section"])
+            idx = self.indices.get(cat) or {}
+            if group_id is not None and group_id in idx.get("failed_groups", ()):
+                self._warn_no_tcgcsv(f"a edição {ed['title']}")
+            try:
+                product_urls = self.get_section_products(ed["url"], ed["section"])
+            except PageFailed as exc:
+                self._skip_failed_page(f"edição {ed['title']}", ed["url"], exc)
+                continue
+            self._page_ok(ed["url"])
+            if not product_urls:
+                self._warn_coverage(f"edição sem nenhum produto na listagem: {ed['title']}")
             if max_products:
                 product_urls = product_urls[:max_products]
             log.info(f"  → {len(product_urls)} produtos")
@@ -1079,8 +1140,13 @@ class MYPDbzScraper(MYPScraper):
                 self._stats["products_scanned"] += 1
                 if (j + 1) % 10 == 0:
                     log.info(f"  {j + 1}/{len(product_urls)}…")
-                result = self.scrape_dbz_product(purl, ed, cat, group_id,
-                                                 fx_usd_brl)
+                try:
+                    result = self.scrape_dbz_product(purl, ed, cat, group_id,
+                                                     fx_usd_brl)
+                except PageFailed as exc:
+                    self._skip_failed_page("página de carta", purl, exc)
+                    continue
+                self._page_ok(purl)
                 if result is None:
                     continue
                 self._stats["en_found"] += 1
@@ -1217,7 +1283,7 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
     pairs = [
         ("Scanner", f"myp_dbz_scanner {DBZ_VERSION} (Dragon Ball)"),
         ("Scan Date", datetime.now().strftime("%Y-%m-%d %H:%M")),
-        ("Margin Threshold", f"{threshold * 100:.0f}%"),
+        ("Margin Threshold", threshold_label(threshold)),
         ("Min Price (BRL)", min_price),
         ("FX USD→BRL", fx),
         ("Editions Scanned", editions_scanned),
@@ -1313,17 +1379,39 @@ def main(argv: Optional[list[str]] = None) -> int:
     output = args.output or f"results/myp_dbz_{stamp}.xlsx"
     checkpoint = f"{output}.resume.json"
 
-    cards, semref = scraper.scan_dbz(
-        fx_usd_brl=fx, edition_filter=args.editions,
-        sections_filter=args.sections, max_editions=args.max_editions,
-        max_products=args.max_products, resume=args.resume,
-        checkpoint_path=checkpoint,
-    )
+    interrupted = ""
+    try:
+        cards, semref = scraper.scan_dbz(
+            fx_usd_brl=fx, edition_filter=args.editions,
+            sections_filter=args.sections, max_editions=args.max_editions,
+            max_products=args.max_products, resume=args.resume,
+            checkpoint_path=checkpoint,
+        )
+    except (ScanInterrupted, KeyboardInterrupt) as exc:
+        # antes: traceback e nada entregue. Agora: o que já foi lido, rotulado.
+        interrupted = str(exc) or "interrompido pelo operador"
+        cards, semref = scraper.dbz_cards, scraper.semref
     generate_dbz_xlsx(cards, semref, output, threshold, fx,
                       stats=scraper._stats,
                       editions_scanned=len({c.edition for c in cards}
                                            | {s.edition for s in semref}),
                       min_price=args.min_price)
+    # Leu ofertas EN-NM, só que todas abaixo do piso = resultado legítimo.
+    empty = not (cards or semref or interrupted or scraper._stats["skipped_low_price"])
+    problems = scraper.delivery_warnings()
+    if interrupted:
+        problems.insert(0, interrupted)
+    elif empty:
+        problems.insert(0, "nenhuma oferta em inglês NM encontrada: confira as edições ou "
+                           "se o site mudou")
+    write_status(output, problems, status="partial" if interrupted else "incomplete")
+    if empty:
+        log.error("Zero cartas coletadas — isto NÃO é 'scan ok sem deals'.")
+        return 1
+    if interrupted:
+        log.error(f"COLETA PARCIAL: {interrupted}; XLSX parcial em {output}. "
+                  f"Repita o MESMO comando com --resume para continuar.")
+        return 2
     print(f"\nOK: {output}")
     print(f"Entrega: python myp_dbz_summary.py {output} -o "
           f"results/dbz-{datetime.now().strftime('%Y-%m-%d')}.md")

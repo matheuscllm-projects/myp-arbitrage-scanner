@@ -5,7 +5,7 @@ ferramenta e colar o markdown VERBATIM no chat — nunca remontar tabela à mão
 nunca dropar o link [TCG]). Lê o XLSX gerado pelo `myp_dbz_scanner.py`.
 
 Buckets (todos com 2 links por linha):
-  🟢 Top 50 deals limpos      — margem ≥ threshold, referência tcgcsv real,
+  🟢 Deals limpos      — margem ≥ threshold, referência tcgcsv real,
                                  sem nenhuma flag;
   🚨 REVISAR                  — deals com flag (possível lixo <50% da ref |
                                  referência volátil | 1 seller EN) — validar
@@ -22,7 +22,7 @@ Uso:
 """
 from __future__ import annotations
 
-from chat_format import reference_price
+from chat_format import reference_price, status_banner
 from margin import COL_MARGEM, COL_ROI, margem_passa, require_new_margin
 
 import argparse
@@ -175,7 +175,7 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
     truncations = [c for c in all_cards if c.get("⚠️ EN Trunc")]
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    thr_label = f"{deal_floor * 100:.0f}%"
+    thr_label = f"{round(deal_floor * 100, 4):g}%"
 
     lines = []
     lines.append("---")
@@ -186,6 +186,7 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
     lines.append("")
     lines.append(f"# MYP Scan DRAGON BALL — {today}")
     lines.append("")
+    lines.extend(status_banner(xlsx_path))
     fx = summary_data.get("FX USD→BRL")
     lines.append(
         f"**Cards EN NM ≥ piso:** {len(all_cards) + len(semref)} "
@@ -226,14 +227,14 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
         lines.append("")
 
     # ── 🟢 deals limpos ──
-    lines.append(f"## 🟢 Top 50 deals limpos (referência real, sem flags)")
+    lines.append(f"## 🟢 Deals limpos (referência real, sem flags)")
     lines.append("")
     if not deals_clean:
         lines.append("> Nenhum deal limpo nesta run.")
     else:
         lines.append("| # | Margem venda % | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |")
         lines.append("|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|")
-        for i, c in enumerate(deals_clean[:50], 1):
+        for i, c in enumerate(deals_clean, 1):
             carta = md_cell(carta_label(c.get("EN Name") or c.get("Card Name"),
                                         c.get("Código")))
             links = delivery_links(c.get("URL"), c.get("TCG URL"),
@@ -260,7 +261,7 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
         lines.append("")
         lines.append("| # | Margem venda % | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Flag | Links |")
         lines.append("|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|---|")
-        for i, c in enumerate(deals_review[:50], 1):
+        for i, c in enumerate(deals_review, 1):
             carta = md_cell(carta_label(c.get("EN Name") or c.get("Card Name"),
                                         c.get("Código")))
             links = delivery_links(c.get("URL"), c.get("TCG URL"),
@@ -287,7 +288,7 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
         lines.append("")
         lines.append("| # | Carta | Set | MYP R$ | Qtd | Motivo | Links |")
         lines.append("|---|---|---|---:|---:|---|---|")
-        for i, s in enumerate(semref[:50], 1):
+        for i, s in enumerate(semref, 1):
             carta = md_cell(carta_label(s.get("EN Name") or s.get("Card Name"),
                                         s.get("Código")))
             links = delivery_links(s.get("URL"), None,
@@ -298,10 +299,6 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
                 f"{fmt_brl(s.get('MYP EN NM (R$)'))} | "
                 f"{s.get('NM Sellers') or 0} | {md_cell(s.get('Motivo'))} | "
                 f"{links} |")
-        if len(semref) > 50:
-            lines.append("")
-            lines.append(f"> …e mais {len(semref) - 50} linha(s) na aba "
-                         f"`Sem Ref TCG` do XLSX.")
         lines.append("")
 
     # ── truncation (diagnóstico) ──
@@ -314,7 +311,7 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
         lines.append("")
         lines.append("| Carta | Set | MYP R$ reportado | Links |")
         lines.append("|---|---|---:|---|")
-        for c in truncations[:50]:
+        for c in truncations:
             carta = md_cell(carta_label(c.get("EN Name") or c.get("Card Name"),
                                         c.get("Código")))
             links = delivery_links(c.get("URL"), c.get("TCG URL"),

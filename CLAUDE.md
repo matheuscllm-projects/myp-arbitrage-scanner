@@ -124,14 +124,16 @@ python myp_arbitrage_scanner.py --editions "Ascended Heroes" \
   warning). Convenção oposta à do CardTrader scanner (lá é fração). Default
   **30** desde v5.10.
 - **Margem é BRUTA pura** (política cross-scanner 2026-06-06): o número reportado
-  é só `(preço_alvo TCG − preço_BR) / preço_BR`, **SEM nenhuma taxa/fee/markup
+  é só `(preço_alvo TCG − preço_BR) / preço_alvo TCG` (sobre a VENDA; o ROI
+  sobre a compra é coluna à parte), **SEM nenhuma taxa/fee/markup
   embutido** no cálculo (diferente do CardTrader, que usa `custo = preço × 1.06`).
   O operador calcula frete/câmbio/comissão por fora. **Não** adicionar
   multiplicador de custo ao cálculo de margem.
 - `--min-price 50` = piso de relevância ("carta valiosa" > R$50). É **filtro**,
   não taxa — fica fora do cálculo de margem.
 - Outras flags úteis: `--max-editions N` / `--max-products N` (limitar escopo,
-  útil em smoke test), `--min-en-sellers N`, `--resume` (retoma scan que caiu),
+  útil em smoke test), `--min-en-sellers N`, `--resume` (retoma scan que caiu;
+  recusa checkpoint parado há mais de 3h ou de coleta iniciada há mais de 12h),
   `--chunk-index` / `--chunk-total` (particionam as edições — é o que os
   workflows chunked usam). `--help` lista tudo.
 - Scan é **lento por design** (`--delay` × centenas de produtos × N edições →
@@ -303,7 +305,7 @@ condicional** (`🚨 EN truncation risk`, sobre o universo de cartas, não sobre
 deals; por isso é a única sem coluna Links). **TODAS as tabelas de deals** trazem a coluna **`Carta`**
 (nome + número) e a coluna **`Links`** (`[oferta](url_MYP) · [TCG](url_TCGplayer)`):
 
-1. **🟢 Top 50 deals limpos** (sem flag SIR/HR/SAR **e com preço REAL** — os
+1. **🟢 Deals limpos** (todos; sem flag SIR/HR/SAR **e com preço REAL** — os
    confiáveis). Colunas, nesta ordem:
    ```
    | # | Margem % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |
@@ -576,6 +578,7 @@ drift_check.py             canário de drift: roda ANTES do scan no daily workfl
                            página de produto estável); site rebrandeou/markup mudou → falha
                            LOUD antes de gastar 30min de CI em HTML quebrado
 test_v5_8_offline.py       suíte de testes offline (coletada pelo pytest)
+test_revisao_2026_12_22.py regressões da revisão de 2026-12-22 (parcial, checkpoint velho, mid, galerias, acabamentos)
 test_myp_dbz_offline.py    suíte offline do scanner DBZ (30 testes)
 test_scan_dbz_skill_profiles.py  trava a partição dos 6 grupos do skill DBZ
 test_myp_op_offline.py     suíte offline do scanner ONE PIECE (27 testes)
