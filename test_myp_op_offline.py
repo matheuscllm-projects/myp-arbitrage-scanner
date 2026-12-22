@@ -490,7 +490,7 @@ def test_summary_markdown_buckets_e_links():
         assert rc == 0
         md = md_path.read_text(encoding="utf-8")
         assert "# MYP Scan ONE PIECE" in md
-        assert "## 🟢 Top 50 deals limpos" in md
+        assert "## 🟢 Deals limpos" in md
         assert "## 🚨 REVISAR" in md
         assert "## ⚠️ Sem referência TCG" in md
         assert "## 🚨 EN truncation risk" in md

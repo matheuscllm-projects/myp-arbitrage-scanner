@@ -56,3 +56,6 @@ docs/optimization-loop.md
 .idea/
 .DS_Store
 Thumbs.db
+
+# Ressalvas da coleta ao lado do XLSX (aviso no topo do summary)
+*.xlsx.status.json

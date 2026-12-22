@@ -43,10 +43,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 "" | Tee-Object -FilePath $logPath -Append
 
-# Rodar scanner — params idênticos ao GH Actions weekly default
+# Rodar scanner: corte de 30% sobre a venda e piso de R$50 (regra da frota)
 python myp_arbitrage_scanner.py `
-    --threshold 25 `
-    --min-price 80 `
+    --threshold 30 `
+    --min-price 50 `
     --delay 1.5 `
     --output $xlsxPath 2>&1 | Tee-Object -FilePath $logPath -Append
 

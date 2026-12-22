@@ -74,7 +74,7 @@ import time
 import logging
 import unicodedata
 from datetime import datetime
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from typing import Optional
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -106,10 +106,95 @@ MIN_EDITIONS_EXPECTED = 200      # v5.4 C2: catalog scrape sanity floor (~326 es
 # edição (cards + edições já feitas) num sidecar `<output>.resume.json`, um
 # `--resume` retoma de onde parou em vez de perder horas de scan.
 CHECKPOINT_VERSION = 3  # v3: margem sobre a VENDA
+# Checkpoint serve pra retomar a coleta EM ANDAMENTO, nunca a de outro dia: as
+# linhas restauradas saem com o preço (oferta, TCG e câmbio) de quando foram
+# lidas. Um grupo leva ~2h30; acima deste limite, `--resume` recomeça do zero.
+CHECKPOINT_MAX_AGE_HOURS = 12.0
+# …e checkpoint PARADO há mais que isto é de outra solicitação, mesmo no mesmo
+# dia (regra do DELIVERY_CHAT.md: não retomar coleta de solicitação anterior).
+CHECKPOINT_MAX_IDLE_HOURS = 3.0
+# Página com erro 5xx mesmo após as tentativas: pula COM ressalva na entrega;
+# nesta quantidade seguida, o problema é o site → interrompe e salva o progresso.
+MAX_FAILED_PAGES_IN_A_ROW = 3
+TABLE_CAP_THRESHOLD = 15   # tabela de vendedores com >= 15 linhas = página cheia
+
+
+def checkpoint_age_hours(path: str, data: dict, key: str = "started_at") -> float:
+    """Horas desde o início (`started_at`) ou o último progresso (`saved_at`) da
+    coleta salva; sem o campo, usa a data do arquivo."""
+    when = data.get(key)
+    if not isinstance(when, (int, float)):
+        when = os.path.getmtime(path)
+    return (time.time() - when) / 3600.0
+
+
+def checkpoint_stale(path: str, data: dict) -> str:
+    """Por que este checkpoint NÃO pode ser retomado por idade ("" = pode)."""
+    age = checkpoint_age_hours(path, data)
+    idle = checkpoint_age_hours(path, data, "saved_at")
+    if age > CHECKPOINT_MAX_AGE_HOURS:
+        return f"a coleta começou há {age:.0f}h (limite {CHECKPOINT_MAX_AGE_HOURS:.0f}h)"
+    if idle > CHECKPOINT_MAX_IDLE_HOURS:
+        return f"a coleta está parada há {idle:.0f}h (limite {CHECKPOINT_MAX_IDLE_HOURS:.0f}h)"
+    return ""
+
+
+def threshold_label(threshold: float) -> str:
+    """0.30 → "30%", 0.325 → "32.5%". O summary relê este texto como corte: sem a
+    casa decimal, 32,5% virava 32% e deixava passar carta abaixo do pedido."""
+    return f"{round(threshold * 100, 4):g}%"
+
+
+def marketplace_hides_en(tables: list, lowest_en: Optional[float],
+                         max_buy: float) -> bool:
+    """A página 1 pode esconder uma oferta EN-NM que interessa (págs 2+)?
+
+    A marketplace ordena por preço crescente e mistura idiomas: página cheia sem
+    nenhum EN = os EN estão adiante, por preço >= ao maior visível. Vale a pena
+    paginar se esse preço ainda pode ser menor que o EN já visto — ou, quando
+    NENHUM EN foi visto, se ainda cabe em `max_buy` (maior compra que dá deal)."""
+    limit = lowest_en if lowest_en is not None else max_buy
+    return any(t["rows"] >= TABLE_CAP_THRESHOLD and t["en"] == 0
+               and 0 < t["max_price"]
+               and (t["max_price"] < limit if lowest_en is not None
+                    else t["max_price"] <= limit)
+               for t in tables)
+
+
+def write_status(output_path: str, warnings: list, status: str = "incomplete",
+                 **extra) -> None:
+    """`<xlsx>.status.json`: ressalvas da coleta que o summary mostra no topo.
+    Sem ressalva, apaga o arquivo (senão um "parcial" antigo grudaria no XLSX)."""
+    import json
+    p = Path(str(output_path) + ".status.json")
+    if not warnings:
+        p.unlink(missing_ok=True)
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"status": status, "reason": "; ".join(warnings),
+                             "warnings": list(warnings), **extra},
+                            ensure_ascii=False), encoding="utf-8")
+
+
+def read_status(xlsx_path) -> Optional[dict]:
+    import json
+    p = Path(str(xlsx_path) + ".status.json")
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"status": "incomplete"}
+    except (OSError, ValueError):
+        return {"status": "incomplete", "reason": "status da coleta ilegível"}
 
 
 class ScanInterrupted(RuntimeError):
     """Transient collection failure: preserve progress, never call it a full scan."""
+
+
+class PageFailed(ScanInterrupted):
+    """UMA página respondeu 5xx em todas as tentativas. O scan pode pulá-la com
+    ressalva (`_skip_failed_page`); quem não trata segue vendo ScanInterrupted."""
 
 
 def rate_limit_wait(response, attempt: int) -> float:
@@ -172,7 +257,9 @@ PRICE_RE = re.compile(r'R\$\s*[\d.,]+')
 # Fix: quando o nome contém "(NNN/MMM)", trunca logo após o ")", preservando
 # EXATAMENTE o formato "(NNN/MMM)" que o merge depende. Promos "(PR-...)",
 # formatos "RCxx/RCyy", e nomes sem número ficam intocados (zero regressão).
-NAME_NNN_MMM_RE = re.compile(r"^(.*?\(\s*\d+\s*/\s*\d+\s*\))")
+# Galerias ("(GG44/GG70)", "(TG23/TG30)", "(SV49/SV94)") têm o mesmo título colado.
+NAME_NNN_MMM_RE = re.compile(
+    r"^(.*?\(\s*(?:GG|TG|SV)?\d+\s*/\s*(?:GG|TG|SV)?\d+\s*\))")
 
 
 def _clean_secret(value: Optional[str]) -> Optional[str]:
@@ -448,8 +535,10 @@ _COLLECTOR_NUM_RE = re.compile(r"\((\d+)\s*/\s*(\d+)\)")
 # Número do colecionador dentro do NOME do produto tcgcsv: sufixo " - 205/165"
 # (toda carta cujo nome se repete no set — ex/IR/SIR/secretas), às vezes no
 # MEIO ("Mew ex - 205/165 (151 Metal Card)"); ou "(NNN/MMM)" (nome MYP).
-_NAME_NUM_DASH_RE = re.compile(r"\s+-\s+\d+\s*/\s*\d+(?=\s|\(|$)")
-_NAME_NUM_PAREN_RE = re.compile(r"\(\s*\d+\s*/\s*\d+\s*\)")
+_NAME_NUM_DASH_RE = re.compile(r"\s+-\s+[A-Z]{0,2}\d+\s*/\s*[A-Z]{0,2}\d+(?=\s|\(|$)")
+_NAME_NUM_PAREN_RE = re.compile(r"\(\s*[A-Z]{0,2}\d+\s*/\s*[A-Z]{0,2}\d+\s*\)")
+# "(GG44/GG70)", "(TG23/TG30)", "(SV49/SV94)" — ver TCGCSV_SUBSETS.
+_SUBSET_NUM_RE = re.compile(r"\(\s*(([A-Z]{2})(\d+))\s*/\s*([A-Z]{2})?(\d+)\s*\)")
 
 
 _APOSTROPHES_RE = re.compile("['\u2018\u2019\u02bc`\u00b4]")  # ' ‘ ’ ʼ ` ´
@@ -514,6 +603,13 @@ def classify_myp_finish(label):
     if "foil" in t:
         return "foil", lambda sub: "holofoil" in sub.lower()
     return "desconhecido", None
+
+
+MID_REF_NOTE = ("TCGplayer sem preço de mercado (vendas) p/ esta versão: ref = mid, "
+                "a mediana dos ANÚNCIOS — pode estar inflada")
+
+
+OTHER_FINISH_NOTE = "há oferta EN-NM mais barata em OUTRO acabamento na mesma página"
 
 
 def finish_label_display(label) -> str:
@@ -703,6 +799,21 @@ PTCG_SETCODE_TO_TCGCSV_ABBR = {
     "base6": "LC",      # Legendary Collection
 }
 
+# Subconjuntos com numeração própria ("GG44/GG70", "TG23/TG30", "SV49/SV94")
+# moram num group SEPARADO do tcgcsv. Sem isto, justamente as galerias (cartas
+# das mais procuradas) caíam no fallback `.estat-tcg`. Abreviações conferidas no
+# dump real do /groups (test_tcgcsv_groups_fixture.json), todas únicas.
+# setcode → (prefixo do número, abreviação do group)
+TCGCSV_SUBSETS = {
+    "swsh12pt5": ("GG", "CRZ:GG"),      # Crown Zenith: Galarian Gallery
+    "swsh12": ("TG", "SWSH12: TG"),     # Silver Tempest Trainer Gallery
+    "swsh11": ("TG", "SWSH11: TG"),     # Lost Origin Trainer Gallery
+    "swsh10": ("TG", "SWSH10:TG"),      # Astral Radiance Trainer Gallery
+    "swsh9": ("TG", "SWSH09:TG"),       # Brilliant Stars Trainer Gallery
+    "swsh45": ("SV", "SHFSV"),          # Shining Fates: Shiny Vault
+    "sm115": ("SV", "HIF:SV"),          # Hidden Fates: Shiny Vault
+}
+
 # Câmbio: frankfurter.app (ECB, grátis, sem key); fallback open.er-api.com.
 _FX_SOURCES = (
     ("frankfurter", "https://api.frankfurter.app/latest?from=USD&to=BRL",
@@ -731,22 +842,36 @@ def fetch_usd_brl(session) -> Optional[float]:
     return None
 
 
+def tcgcsv_get(session, url: str, user_agent: str = TCGCSV_USER_AGENT,
+               timeout: int = 20) -> Optional[dict]:
+    """GET JSON do tcgcsv com até 3 tentativas. Uma falha passageira aqui tirava
+    o preço real de TODAS as edições da run (tudo virava fallback), só com log
+    de debug. 4xx (menos 429) é definitivo: não repete."""
+    err = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(attempt * 2)
+        try:
+            r = session.get(url, headers={"User-Agent": user_agent}, timeout=timeout)
+            if r.status_code == 200:
+                data = r.json()
+                return data if isinstance(data, dict) else None
+            err = f"HTTP {r.status_code}"
+            if 400 <= r.status_code < 500 and r.status_code != 429:
+                break
+        except Exception as e:  # noqa: BLE001
+            err = repr(e)
+    log.warning(f"  ⚠️ tcgcsv indisponível em {url}: {err}")
+    return None
+
+
 def tcgcsv_fetch_groups(session) -> Optional[list]:
     """v5.15: baixa a lista de groups (sets) do tcgcsv (categoria 3 = Pokémon).
 
     Retorna a lista `results` (cada item: {groupId, name, abbreviation, ...}) ou
     None se a request falhar. Header User-Agent é OBRIGATÓRIO (sem ele = 401)."""
-    try:
-        r = session.get(f"{TCGCSV_BASE}/groups",
-                         headers={"User-Agent": TCGCSV_USER_AGENT}, timeout=20)
-        if r.status_code != 200:
-            log.debug(f"tcgcsv /groups status {r.status_code}")
-            return None
-        results = (r.json() or {}).get("results")
-        return results if isinstance(results, list) else None
-    except Exception as e:  # noqa: BLE001
-        log.debug(f"tcgcsv /groups falhou: {e!r}")
-        return None
+    results = (tcgcsv_get(session, f"{TCGCSV_BASE}/groups") or {}).get("results")
+    return results if isinstance(results, list) else None
 
 
 def resolve_tcgcsv_group_id(setcode: str, edition: str, groups: list) -> Optional[int]:
@@ -1004,7 +1129,16 @@ class MYPScraper:
         # (_tcgcsv_quote). Setado por _prefill_tcgcsv_set.
         self._tcgcsv_candidates: dict[str, list[dict]] = {}
         self._tcgcsv_groups: Optional[list] = None   # cache de /groups (1× por run)
-        self._tcgcsv_groups_fetched: bool = False
+        # cids cuja referência é `mid` (sem preço de mercado) — ver _ref_is_mid.
+        self._mid_ref_cids: set[str] = set()
+        # Ressalvas de cobertura da run → write_status → topo do summary.
+        self.coverage_warnings: list[str] = []
+        self._failed_pages: dict[str, str] = {}   # url → ressalva (sai se reler)
+        self._failed_streak = 0
+        self._editions_matched = 0      # casaram o filtro (antes do chunk)
+        self._editions_selected = 0     # couberam a este chunk
+        # Ofertas de OUTRO acabamento da última página lida (_finish_deals_for).
+        self._finish_deals: list[CardData] = []
         self._stats = {
             "pages_fetched": 0, "products_scanned": 0, "en_found": 0,
             # M5 fix: counters por motivo de skip (auditoria do funnel)
@@ -1083,10 +1217,40 @@ class MYPScraper:
             # sem match único (variante/acabamento/denominador) → ref conservadora.
             "tcgcsv_match_verified": 0,
             "tcgcsv_match_review": 0,
+            "finish_variant_deals": 0,  # deals achados em outro acabamento da mesma carta
             "t_editions_total": 0.0,  # tempo de parede por edição, acumulado (s)
         }
         # v5.4 H1: warn-once cache pra unknown language titles
         self._unknown_lang_seen: set[str] = set()
+
+    # ── ressalvas de cobertura (Pokémon, DBZ e OP) ──
+    def _warn_coverage(self, msg: str) -> None:
+        if msg not in self.coverage_warnings:
+            self.coverage_warnings.append(msg)
+
+    def delivery_warnings(self) -> list[str]:
+        return [*self.coverage_warnings, *self._failed_pages.values()]
+
+    def _skip_failed_page(self, what: str, url: str, exc: PageFailed) -> None:
+        """Pula uma página com 5xx permanente, com ressalva. Antes, UM produto
+        quebrado parava a run — e o `--resume` parava nele de novo, sempre."""
+        self._failed_streak += 1
+        if self._failed_streak >= MAX_FAILED_PAGES_IN_A_ROW:
+            raise exc
+        self._failed_pages[url] = f"{what} não lida (erro do site): {url}"
+        log.warning(f"  ⚠️ Pulando {url}: {exc}")
+
+    def _page_ok(self, url: str) -> None:
+        self._failed_streak = 0
+        self._failed_pages.pop(url, None)
+
+    def _get_seller_page(self, url: str, page: int) -> Optional[BeautifulSoup]:
+        """Página N da marketplace; None se falhar (o caller marca truncation)."""
+        try:
+            return self._get(f"{url}?estoque-outros-page={page}")
+        except PageFailed as exc:
+            log.warning(f"  ⚠️ {exc}")
+            return None
 
     def _get(self, url: str, save_debug: bool = False) -> Optional[BeautifulSoup]:
         """Fetch a page and return parsed soup. M1 fix: retry com backoff."""
@@ -1115,6 +1279,7 @@ class MYPScraper:
                     # mudança de HTML ou bug de código que merece crash, não retry.
                     last_err = e
                     status = None
+                    last_status = ""   # o status de uma tentativa anterior não vale
                     if hasattr(e, 'response') and e.response is not None:
                         status = e.response.status_code
                         last_status = f" (HTTP {status})"
@@ -1137,7 +1302,8 @@ class MYPScraper:
             log.warning(f"Failed to fetch {url}{last_status} after {HTTP_MAX_RETRIES} attempts: {last_err}")
             if "429" in last_status:
                 raise ScanInterrupted(f"HTTP 429 persistente em {url}; limite de requisições, progresso salvo")
-            raise ScanInterrupted(f"Falha de coleta em {url}{last_status}; retries esgotados, progresso salvo")
+            failure = PageFailed if last_status.startswith(" (HTTP 5") else ScanInterrupted
+            raise failure(f"Falha de coleta em {url}{last_status}; retries esgotados, progresso salvo")
         finally:
             # loop plumbing: tempo de parede total em _get (sleep+fetch+parse)
             self._stats["t_http_total"] += time.perf_counter() - _t0
@@ -1304,6 +1470,9 @@ class MYPScraper:
                 f"encontradas (esperado >={MIN_EDITIONS_EXPECTED}). "
                 f"Selectors podem ter quebrado mid-catalog. Validar manualmente."
             )
+            self.coverage_warnings.append(
+                f"catálogo do MYP veio com só {len(editions)} edições (normal: mais de "
+                f"{MIN_EDITIONS_EXPECTED})")
         log.info(f"Found {len(editions)} editions")
         return editions
 
@@ -1356,6 +1525,12 @@ class MYPScraper:
             if new_count == 0:
                 break
             page += 1
+        else:
+            log.warning(f"  ⚠️ {edition_url}: passou de {MAX_PAGES_PER_EDITION} páginas "
+                        f"de produtos — o resto não foi lido.")
+            self.coverage_warnings.append(
+                f"edição {edition_url.rstrip('/').split('/')[-1]}: lidas só as primeiras "
+                f"{MAX_PAGES_PER_EDITION} páginas de produtos")
 
         return product_urls
 
@@ -1557,6 +1732,8 @@ class MYPScraper:
                 except Exception:  # noqa: BLE001
                     return None
                 break
+            if self._ref_is_mid(prices):
+                self._mid_ref_cids.add(cid)
             return self._min_tcg_usd(prices)
         finally:
             self._stats["t_ptcg_total"] += time.perf_counter() - _t0
@@ -1567,17 +1744,13 @@ class MYPScraper:
         edição não mapeada, sem (NNN/MMM) no nome, ou sem cobertura."""
         if not self.fx_usd_brl:
             return None
-        setcode = myp_edition_to_ptcg_setcode(edition_name)
-        if not setcode:
+        cid = self._cid_for(card_name, edition_name)
+        if not cid:
             return None
-        m = _COLLECTOR_NUM_RE.search(card_name or "")
-        if not m:
-            return None
-        num = m.group(1).lstrip("0") or "0"
-        cid = f"{setcode}-{num}"
         if cid in self._ptcg_cache:
             usd = self._ptcg_cache[cid]
-        elif self.tcg_source_mode == "tcgcsv":
+        elif self.tcg_source_mode == "tcgcsv" or not cid.rsplit("-", 1)[1].isdigit():
+            # (galerias GG/TG/SV: só tcgcsv — na pokemontcg.io elas são outro set)
             # v5.15: modo só-tcgcsv — cache miss = sem cobertura tcgcsv. NÃO
             # consulta a pokemontcg.io (que de toda forma 404a no CI). Cai no
             # fallback `.estat-tcg` honesto.
@@ -1600,9 +1773,12 @@ class MYPScraper:
         if not setcode:
             return None
         m = _COLLECTOR_NUM_RE.search(card_name or "")
-        if not m:
-            return None
-        return f"{setcode}-{m.group(1).lstrip('0') or '0'}"
+        if m:
+            return f"{setcode}-{m.group(1).lstrip('0') or '0'}"
+        m = _SUBSET_NUM_RE.search(card_name or "")
+        if m and m.group(2) == TCGCSV_SUBSETS.get(setcode, ("",))[0]:
+            return f"{setcode}-{m.group(2)}{int(m.group(3))}"
+        return None
 
     def _real_tcg_source_label(self, card_name: str, edition_name: str) -> str:
         """v5.15: 'tcgcsv' se o preço real veio do dump tcgcsv, senão
@@ -1626,7 +1802,7 @@ class MYPScraper:
             self._stats["fallback_no_fx"] += 1
         elif not myp_edition_to_ptcg_setcode(edition_name):
             self._stats["fallback_unmapped_set"] += 1
-        elif not _COLLECTOR_NUM_RE.search(card_name or ""):
+        elif not self._cid_for(card_name, edition_name):
             self._stats["fallback_no_collector_num"] += 1
         else:
             self._stats["fallback_no_coverage"] += 1
@@ -1643,6 +1819,18 @@ class MYPScraper:
             if v and float(v) > 0:
                 vals.append(float(v))
         return min(vals) if vals else None
+
+    @staticmethod
+    def _ref_is_mid(prices: dict) -> bool:
+        """True se o preço escolhido por `_min_tcg_usd` é `mid` (mediana dos
+        ANÚNCIOS) por faltar `market` (vendas). Um único anúncio absurdo faz o
+        mid; a linha precisa sair identificada, não como preço limpo."""
+        vals = []
+        for p in (prices or {}).values():
+            v = p.get("market") or p.get("mid")
+            if v and float(v) > 0:
+                vals.append((float(v), not p.get("market")))
+        return bool(vals) and min(vals)[1]
 
     def _prefill_ptcg_set(self, setcode: str) -> None:
         """v5.12: pré-carrega os preços TCGplayer do SET inteiro numa tacada
@@ -1693,6 +1881,8 @@ class MYPScraper:
                 if cid not in self._ptcg_cache:
                     tp = (card.get("tcgplayer") or {}).get("prices") or {}
                     self._ptcg_cache[cid] = self._min_tcg_usd(tp)
+                    if self._ref_is_mid(tp):
+                        self._mid_ref_cids.add(cid)
                     cached += 1
             total = payload.get("totalCount") or 0
             if not data or page * page_size >= total:
@@ -1704,16 +1894,7 @@ class MYPScraper:
     # ── v5.15: preço TCG REAL via tcgcsv.com (funciona no CI) ──
     def _tcgcsv_get_json(self, path: str) -> Optional[dict]:
         """GET tcgcsv + parse JSON, com o User-Agent obrigatório. None se falhar."""
-        try:
-            r = self.session.get(f"{TCGCSV_BASE}/{path}",
-                                  headers={"User-Agent": TCGCSV_USER_AGENT}, timeout=20)
-            if r.status_code != 200:
-                log.debug(f"tcgcsv {path} status {r.status_code}")
-                return None
-            return r.json()
-        except Exception as e:  # noqa: BLE001
-            log.debug(f"tcgcsv {path} falhou: {e!r}")
-            return None
+        return tcgcsv_get(self.session, f"{TCGCSV_BASE}/{path}")
 
     def _prefill_tcgcsv_set(self, setcode: str, edition: str) -> bool:
         """v5.15: pré-carrega os preços TCGplayer do SET via tcgcsv, populando o
@@ -1731,21 +1912,57 @@ class MYPScraper:
         if setcode in self._prefilled_sets:
             # já pré-carregado (por qualquer fonte) → True se há cids tcgcsv dele
             return any(c.startswith(f"{setcode}-") for c in self._tcgcsv_cids)
-        if not self._tcgcsv_groups_fetched:
+        if not self._tcgcsv_groups:   # falhou antes? tenta de novo nesta edição
             self._tcgcsv_groups = tcgcsv_fetch_groups(self.session)
-            self._tcgcsv_groups_fetched = True
         if not self._tcgcsv_groups:
+            self._warn_no_tcgcsv(edition)
             return False
         group_id = resolve_tcgcsv_group_id(setcode, edition, self._tcgcsv_groups)
         if not group_id:
-            log.debug(f"tcgcsv: sem groupId p/ setcode {setcode} ({edition!r})")
+            log.warning(f"  ⚠️ tcgcsv: sem groupId p/ setcode {setcode} ({edition!r})")
+            self._warn_no_tcgcsv(edition)
             return False
 
+        loaded = self._load_tcgcsv_group(setcode, group_id)
+        if loaded is None:
+            self._warn_no_tcgcsv(edition)
+            return False
+        self._stats["tcgcsv_prefill_sets"] += 1
+        cached, candidates = loaded
+        subset = TCGCSV_SUBSETS.get(setcode)
+        if cached and subset:
+            prefix, abbr = subset
+            gid = next((g.get("groupId") for g in self._tcgcsv_groups
+                        if str(g.get("abbreviation") or "").upper() == abbr), None)
+            extra = self._load_tcgcsv_group(setcode, gid, prefix) if gid else None
+            if extra is None:
+                self._warn_no_tcgcsv(f"{edition} (galeria {prefix})")
+            else:
+                cached += extra[0]
+                candidates.update(extra[1])
+        if cached:
+            # Candidatos só entram se o set rendeu preço (senão o caller cai no
+            # pokemontcg.io e o comportamento legado fica intacto).
+            for cid, lst in candidates.items():
+                self._tcgcsv_candidates.setdefault(cid, []).extend(lst)
+            self._prefilled_sets.add(setcode)
+            log.info(f"  💾 tcgcsv {setcode} (group {group_id}): {cached} preços "
+                     f"TCG REAIS em cache (funciona no CI)")
+            return True
+        return False
+
+    def _warn_no_tcgcsv(self, what: str) -> None:
+        self._warn_coverage(f"preço do TCGplayer (tcgcsv) não carregou para {what}")
+
+    def _load_tcgcsv_group(self, setcode: str, group_id: int,
+                           prefix: str = "") -> Optional[tuple]:
+        """Baixa e junta products+prices de UM group. Retorna (nº de preços em
+        cache, {cid: candidatos}) ou None se a rede falhou. `prefix` = letras do
+        número nas galerias ("GG" → cid `swsh12pt5-GG44`)."""
         products = self._tcgcsv_get_json(f"{group_id}/products")
         prices = self._tcgcsv_get_json(f"{group_id}/prices")
         if not products or not prices:
-            return False
-        self._stats["tcgcsv_prefill_sets"] += 1
+            return None
 
         # productId → número do colecionador (do extendedData "Number" = "NNN/MMM")
         num_by_pid: dict[int, str] = {}
@@ -1779,14 +1996,16 @@ class MYPScraper:
             # "001/142" → numerador "1" (sem leading zeros), igual ao cid
             # pokemontcg.io ({setcode}-{num}); ignora não-numérico (TG/GG/promo).
             parts = num_raw.split("/")
-            numerator = parts[0].strip()
+            numerator = parts[0].strip().upper().removeprefix(prefix)
             if not numerator.isdigit():
                 continue
-            cid = f"{setcode}-{numerator.lstrip('0') or '0'}"
+            cid = f"{setcode}-{prefix}{numerator.lstrip('0') or '0'}"
             # v5.20: TODO produto do nº vira candidato (com ou sem preço) — é o
             # que o match por produto/acabamento (_tcgcsv_quote) desambigua.
-            den_raw = parts[1].strip() if len(parts) > 1 else ""
+            den_raw = (parts[1].strip().upper().removeprefix(prefix)
+                       if len(parts) > 1 else "")
             prices_by_sub: dict[str, float] = {}
+            mid_subs: set[str] = set()     # subtypes sem market (preço = mid)
             for sub, pobj in (by_pid.get(pid) or {}).items():
                 v = pobj.get("market") or pobj.get("mid")
                 try:
@@ -1795,6 +2014,8 @@ class MYPScraper:
                     v = None
                 if v and v > 0:
                     prices_by_sub[sub] = v
+                    if not pobj.get("market"):
+                        mid_subs.add(sub)
             name = name_by_pid.get(pid, "")
             candidates.setdefault(cid, []).append({
                 "product_id": pid,
@@ -1803,6 +2024,7 @@ class MYPScraper:
                 "number": num_raw,
                 "den": int(den_raw) if den_raw.isdigit() else None,
                 "prices": prices_by_sub,
+                "mid_subs": mid_subs,
             })
             # Cache legado (1º produto com preço vence; menor entre subtypes):
             # só alimenta o gate de paginação e cids SEM candidatos — o preço da
@@ -1814,16 +2036,7 @@ class MYPScraper:
                 self._ptcg_cache[cid] = usd
                 self._tcgcsv_cids.add(cid)
                 cached += 1
-        if cached:
-            # Candidatos só entram se o set rendeu preço (senão o caller cai no
-            # pokemontcg.io e o comportamento legado fica intacto).
-            for cid, lst in candidates.items():
-                self._tcgcsv_candidates.setdefault(cid, []).extend(lst)
-            self._prefilled_sets.add(setcode)
-            log.info(f"  💾 tcgcsv {setcode} (group {group_id}): {cached} preços "
-                     f"TCG REAIS em cache (funciona no CI)")
-            return True
-        return False
+        return cached, candidates
 
     def _tcgcsv_quote(self, card_name: str, edition_name: str,
                       finish_labels: list, alt_names=None) -> Optional[dict]:
@@ -1852,8 +2065,10 @@ class MYPScraper:
         if not cands:
             return None
         m = _COLLECTOR_NUM_RE.search(card_name or "")
-        myp_num = f"{m.group(1)}/{m.group(2)}" if m else ""
-        myp_den = int(m.group(2)) if m else None
+        if not m:
+            m = _SUBSET_NUM_RE.search(card_name or "")
+        myp_num = m.group(0).strip("() ") if m else ""
+        myp_den = int(m.groups()[-1]) if m else None
 
         # ── 1. identidade do produto ──
         review: list[str] = []
@@ -1897,6 +2112,8 @@ class MYPScraper:
             review.append(f"acabamento MYP '{shown}' não verificável")
 
         def _quote(status, cand, sub, usd, reason):
+            if cand and sub in cand.get("mid_subs", ()):
+                status, reason = "REVIEW", f"{reason}; {MID_REF_NOTE}"
             return {"status": status, "usd": usd,
                     "product_id": cand["product_id"] if cand else None,
                     "product_name": cand["name"] if cand else "",
@@ -1952,6 +2169,7 @@ class MYPScraper:
         title="Inglês", etc. We extract only EN seller prices and compare
         against the TCG Player reference price (which is always EN).
         """
+        self._finish_deals = []
         soup = self._get(url)
         if not soup:
             return None
@@ -2067,7 +2285,6 @@ class MYPScraper:
         en_offers = []   # v5.20: (preço, acabamento MYP) de cada oferta EN-NM
         en_sellers = 0
         jumbo_rows_seen = 0  # v5.8.3: rows com foil="Jumbo" (caso M-Rayquaza-EX XY 7)
-        TABLE_CAP_THRESHOLD = 15   # tabela com >= 15 rows sem EN visível → candidato a truncamento
 
         seller_tables = soup.select("table.table-striped.table-bordered")
         if not seller_tables:
@@ -2103,23 +2320,29 @@ class MYPScraper:
         # inacessíveis — estão nas páginas 2+ da tabela marketplace
         # (?estoque-outros-page=N). Seguimos essas páginas abaixo e só então
         # decidimos o truncation_risk final.
-        page1_truncation_gate = False
+        #
+        # Sem NENHUM EN na página 1 o gate também vale (antes a carta era
+        # descartada como "sem vendedor EN" sem olhar as páginas 2+): os EN
+        # começam no maior preço visível, então só pagina se ele ainda couber na
+        # maior compra que daria deal (TCG × (1 − corte)).
+        max_seller_page = self._max_seller_page(soup)
         lowest_en_seen = min(en_prices) if en_prices else None
-        if lowest_en_seen is not None:
-            for ts in per_table_stats:
-                if (ts["rows"] >= TABLE_CAP_THRESHOLD
-                        and ts["en"] == 0
-                        and ts["max_price"] > 0
-                        and ts["max_price"] < lowest_en_seen):
-                    page1_truncation_gate = True
-                    break
+        max_buy = 0.0
+        if lowest_en_seen is None and max_seller_page >= 2:
+            max_buy = (max(card.tcg_player_price or 0,
+                           self._gate_tcg_brl(card.name, edition_name))
+                       * (1 - self.margin_threshold))
+            if max_buy < self.min_price:
+                max_buy = 0.0   # nenhuma compra >= piso daria deal
+        page1_truncation_gate = marketplace_hides_en(
+            per_table_stats, lowest_en_seen, max_buy)
 
         # v5.9: seguir a paginação da tabela marketplace quando a página 1
         # sinaliza truncation. Custo: cada produto truncado vira 1+N requests,
         # então só paginamos sob o gate (não em todo produto). Single-session
         # sequencial respeitando self.delay — NÃO paralelizar (CloudFlare 403).
         truncation_risk = False
-        max_seller_page = self._max_seller_page(soup)
+        too_expensive = False   # parou porque nenhum EN adiante daria deal
         # v5.10.1 (2026-06-07): cost gate. Um card só vira deal se MYP-EN ≥
         # min_price E margem ≥ threshold ⟹ TCG ≥ min_price/(1−threshold) >
         # min_price. Logo, se TCG < min_price o card NUNCA é deal e seria
@@ -2136,9 +2359,7 @@ class MYPScraper:
         # (cacheado por card-id → reusado no override adiante, sem request extra).
         gate_tcg = card.tcg_player_price or 0
         if page1_truncation_gate and max_seller_page >= 2 and gate_tcg < self.min_price:
-            real_brl = self._real_tcg_brl(card.name, edition_name)
-            if real_brl is not None:
-                gate_tcg = max(gate_tcg, real_brl)
+            gate_tcg = max(gate_tcg, self._gate_tcg_brl(card.name, edition_name))
         can_be_deal = gate_tcg >= self.min_price
         if page1_truncation_gate and max_seller_page >= 2 and not can_be_deal:
             self._stats["pagination_skipped_low_tcg"] += 1
@@ -2149,8 +2370,7 @@ class MYPScraper:
                 f"(pág 2..{pages_to_fetch} de {max_seller_page})"
             )
             for pg in range(2, pages_to_fetch + 1):
-                page_url = f"{url}?estoque-outros-page={pg}"
-                page_soup = self._get(page_url)
+                page_soup = self._get_seller_page(url, pg)
                 if page_soup is None:
                     # fetch falhou (rede/CF) → não conseguimos resolver: mantém
                     # o sinal de risco pra validação manual.
@@ -2188,6 +2408,9 @@ class MYPScraper:
                 en_sellers += pst["en"]
                 jumbo_rows_seen += pst["jumbo"]
                 self._stats["seller_pages_followed"] += 1
+                if not en_prices and pst["max_price"] > max_buy:
+                    too_expensive = True
+                    break   # preço crescente: daqui em diante nenhum EN dá deal
             # v5.19.1 (2026-06-28): risco residual de truncation se havia mais
             # páginas além do cap — checado SEMPRE, fora do for/else. Antes vivia
             # no `else` do for-loop, que qualquer `break` (fetch falho OU
@@ -2213,16 +2436,23 @@ class MYPScraper:
         # If no EN+NM sellers found, skip
         if not en_prices:
             self._stats["skipped_no_en_sellers"] += 1
+            if truncation_risk and not too_expensive:
+                self._warn_coverage(f"vendedores não lidos até o fim, pode haver oferta "
+                                    f"em inglês: {card.name or url} ({url})")
             return None
 
         # Filter: minimum price threshold
         lowest_en = min(en_prices)
-        if lowest_en < self.min_price:
-            self._stats["skipped_low_price"] += 1
-            return None
-
         card.language = "EN"
         card.condition = "NM"
+        if lowest_en < self.min_price:
+            self._stats["skipped_low_price"] += 1
+            # a oferta mais barata está abaixo do piso, mas a carta pode ter
+            # outro acabamento (ex. Reverse Holo) acima dele e valendo mais.
+            self._finish_deals = self._finish_deals_for(
+                card, en_offers, edition_name, name_en, page_text)
+            return None
+
         card.myp_lowest_en_nm = min(en_prices)
         # v5.20: acabamento(s) declarado(s) na(s) oferta(s) EN-NM de MENOR preço
         # (empate com rótulos diferentes → todos; o match tcgcsv trata como
@@ -2263,17 +2493,7 @@ class MYPScraper:
         # ── Rarity ──
         # 2026-05-14 v5.3: page_text.lower() precomputed (era chamado N vezes
         # no loop, ~50µs cada para um page_text típico de 300KB).
-        rarity_keywords = [
-            "Illustration Rare", "Special Art Rare", "Hyper Rare",
-            "Ultra Rare", "Secret Rare", "Art Rare", "Double Rare",
-            "Rara Hiper", "Rara Ultra", "Rara Secreta", "Rara",
-            "Incomum", "Comum",
-        ]
-        page_text_lower = page_text.lower()
-        for rarity in rarity_keywords:
-            if rarity.lower() in page_text_lower:
-                card.rarity = rarity
-                break
+        card.rarity = self._detect_rarity(page_text)
 
         # ── v5.11: preço TCG REAL (pokemontcg.io) p/ candidatos ──
         # Só busca o preço real pra cards que podem virar deal (EN-NM ≥ min_price)
@@ -2302,6 +2522,9 @@ class MYPScraper:
                             if quote["usd"] is not None else None)
             else:
                 real_brl = self._real_tcg_brl(card.name, edition_name)
+                if (real_brl is not None
+                        and self._cid_for(card.name, edition_name) in self._mid_ref_cids):
+                    card.match_status, card.match_reason = "REVIEW", MID_REF_NOTE
             if real_brl is not None:
                 card.tcg_player_price = real_brl
                 card.tcg_real_usd = real_brl / self.fx_usd_brl
@@ -2401,7 +2624,81 @@ class MYPScraper:
                 f"Validar manualmente antes de operar."
             )
 
+        self._finish_deals = self._finish_deals_for(
+            card, en_offers, edition_name, name_en, page_text)
         return card
+
+    @staticmethod
+    def _detect_rarity(page_text: str) -> str:
+        keywords = [
+            "Illustration Rare", "Special Art Rare", "Hyper Rare",
+            "Ultra Rare", "Secret Rare", "Art Rare", "Double Rare",
+            "Rara Hiper", "Rara Ultra", "Rara Secreta", "Rara",
+            "Incomum", "Comum",
+        ]
+        low = page_text.lower()
+        return next((k for k in keywords if k.lower() in low), "")
+
+    def _gate_tcg_brl(self, card_name: str, edition_name: str) -> float:
+        """Teto do valor TCG da carta (R$) só p/ decidir se vale paginar: o MAIOR
+        preço entre as versões do número. Nunca entra na margem."""
+        cid = self._cid_for(card_name, edition_name)
+        vals = [p for c in self._tcgcsv_candidates.get(cid or "", [])
+                for p in c["prices"].values()]
+        if vals and self.fx_usd_brl:
+            return max(vals) * self.fx_usd_brl
+        return self._real_tcg_brl(card_name, edition_name) or 0.0
+
+    def _finish_deals_for(self, card: CardData, en_offers: list, edition_name: str,
+                          name_en: str, page_text: str) -> list:
+        """Deals em OUTRO acabamento da mesma página.
+
+        A página mistura as versões (Normal, Reverse Holo…) e a linha principal
+        só olha a oferta EN-NM mais barata. Um Reverse a R$90 que vale R$200
+        ficava invisível atrás da Normal de R$60 (ou de R$15, abaixo do piso).
+        Só entra o que é inequívoco: rótulo casa UM produto+acabamento do tcgcsv
+        (VERIFIED), diferente dos já vistos em ofertas mais baratas, no piso e
+        no corte de margem."""
+        by_label: dict = {}
+        for price, label in en_offers:
+            by_label.setdefault(label, []).append(price)
+        if not self.fx_usd_brl or len(by_label) < 2:
+            return []
+        out, seen = [], set()
+        if card.match_status == "VERIFIED":   # versão que a linha principal já mostra
+            seen.add((card.tcg_product_id, card.tcg_finish))
+        for label, prices in sorted(by_label.items(), key=lambda kv: min(kv[1])):
+            q = self._tcgcsv_quote(card.name, edition_name, [label], alt_names=[name_en])
+            if q is None:
+                return []
+            if q["status"] != "VERIFIED":
+                continue
+            version = (q["product_id"], q["finish"])
+            is_new = version not in seen
+            seen.add(version)
+            price = min(prices)
+            if not is_new or price < self.min_price:
+                continue
+            ref = q["usd"] * self.fx_usd_brl
+            margin = margem_venda(ref, price)
+            if not margem_passa(margin, self.margin_threshold):
+                continue
+            rarity = card.rarity or self._detect_rarity(page_text)
+            num = _COLLECTOR_NUM_RE.search(card.name or "")
+            out.append(replace(
+                card, rarity=rarity, myp_lowest_en_nm=price, tcg_player_price=ref,
+                tcg_real_usd=q["usd"], tcg_source="tcgcsv", tcg_suspect=False,
+                margin_pct=margin, roi_pct=roi(ref, price), margin_brl=ref - price,
+                en_nm_sellers=len(prices), en_truncation_risk=False,
+                single_en_seller_risk=len(prices) < self.min_en_sellers,
+                oversized_collector_risk=bool(
+                    num and int(num.group(1)) > int(num.group(2)) and rarity == "Comum"),
+                myp_finish=finish_label_display(label), tcg_finish=q["finish"],
+                tcg_product_id=q["product_id"], tcg_product_name=q["product_name"],
+                match_status="VERIFIED",
+                match_reason=f"{q['reason']}; {OTHER_FINISH_NOTE}"))
+            self._stats["finish_variant_deals"] += 1
+        return out
 
     # ── Main scan ────────────────────────────────────────────────────
     # ── v5.11.4: checkpoint/resume ──
@@ -2417,6 +2714,10 @@ class MYPScraper:
                 "stats": self._stats,
                 "done_products": sorted(getattr(self, "_done_products", set())),
                 "context": getattr(self, "_resume_context", None),
+                "started_at": getattr(self, "_started_at", time.time()),
+                "saved_at": time.time(),
+                "coverage_warnings": self.coverage_warnings,
+                "failed_pages": self._failed_pages,
             }
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             tmp = f"{path}.tmp"
@@ -2442,6 +2743,15 @@ class MYPScraper:
         if data.get("context") != getattr(self, "_resume_context", None):
             log.warning("Checkpoint de outro escopo/configuração — iniciando coleta nova.")
             return set()
+        stale = checkpoint_stale(path, data)
+        if stale:
+            log.warning(f"  ⚠️ Checkpoint {path}: {stale}. Preço velho não conta como "
+                        f"atual — coleta nova, do zero.")
+            return set()
+        self._started_at = time.time() - checkpoint_age_hours(path, data) * 3600
+        for w in data.get("coverage_warnings") or []:
+            self._warn_coverage(w)
+        self._failed_pages.update(data.get("failed_pages") or {})
         self._done_products = set(data.get("done_products", []))
         fields = CardData.__dataclass_fields__
         # filtra chaves desconhecidas (defensivo a mudança de schema do CardData)
@@ -2460,10 +2770,14 @@ class MYPScraper:
              resume: bool = False, checkpoint_path: Optional[str] = None) -> list[CardData]:
         self._done_products = set()
         self._done_editions = set()
+        self._started_at = time.time()
+        self.coverage_warnings = []
+        self._failed_pages, self._failed_streak = {}, 0
         self._resume_context = dict(editions=edition_filter, max_editions=max_editions,
                                     max_products=max_products, chunk_index=chunk_index,
                                     chunk_total=chunk_total, threshold=self.margin_threshold,
-                                    min_price=self.min_price, tcg_source=self.tcg_source_mode)
+                                    min_price=self.min_price, tcg_source=self.tcg_source_mode,
+                                    min_en_sellers=self.min_en_sellers)
         log.info("═" * 60)
         log.info("  MYP Cards Arbitrage Scanner")
         log.info(f"  Threshold: {self.margin_threshold*100:.0f}% | Language: EN only | Condition: NM")
@@ -2501,6 +2815,20 @@ class MYPScraper:
         else:
             log.warning("  ⚠️ Sem câmbio USD→BRL — usando `.estat-tcg` (MYP) pra "
                         "todos os cards nesta run (preço real desativado).")
+            self.coverage_warnings.append(
+                "sem câmbio USD→BRL: nenhuma carta tem preço real do TCGplayer")
+
+        # v5.11.4: resume — carrega progresso salvo e pula edições já feitas.
+        # ANTES do catálogo: se ele falhar, o main() salva o checkpoint de novo, e com
+        # a memória ainda vazia isso apagava horas de coleta já salva.
+        done_editions: set = set()
+        if resume and checkpoint_path and os.path.exists(checkpoint_path):
+            done_editions = self._load_checkpoint(checkpoint_path)
+            log.info(
+                f"  ⏯️ Resume de {checkpoint_path}: {len(done_editions)} edição(ões) "
+                f"já feitas, {len(self.cards)} cards restaurados."
+            )
+        self._done_editions = done_editions
 
         editions = self.get_all_editions()
 
@@ -2515,14 +2843,22 @@ class MYPScraper:
                         filtered.append(ed)
                         log.info(f"  ✅ Matched: '{ed['title']}' (filter: '{f}')")
                         break
+            missing = [f for f in edition_filter
+                       if not any(f.lower().strip() in ed["title"].lower()
+                                  for ed in editions)]
             editions = filtered
             if not editions:
                 log.warning("No editions matched the filter! Check edition names.")
                 return []
+            if missing:
+                log.warning(f"  ⚠️ Filtro(s) sem edição no MYP: {', '.join(missing)}")
+                self.coverage_warnings.append(
+                    "edições pedidas que não foram achadas no MYP: " + ", ".join(missing))
 
         if max_editions:
             editions = editions[:max_editions]
 
+        self._editions_matched = len(editions)
         # v5.5: chunk slicing interleaved (load balanceado vs sequential blocks).
         # editions[N::M] garante distribuição equilibrada quando edition sizes
         # variam (sequential blocks colocariam todas as massivas num único chunk).
@@ -2538,15 +2874,7 @@ class MYPScraper:
                 f"(chunk {chunk_index}/{chunk_total})"
             )
 
-        # v5.11.4: resume — carrega progresso salvo e pula edições já feitas.
-        done_editions: set = set()
-        if resume and checkpoint_path and os.path.exists(checkpoint_path):
-            done_editions = self._load_checkpoint(checkpoint_path)
-            log.info(
-                f"  ⏯️ Resume de {checkpoint_path}: {len(done_editions)} edição(ões) "
-                f"já feitas, {len(self.cards)} cards restaurados."
-            )
-        self._done_editions = done_editions
+        self._editions_selected = len(editions)
 
         for i, ed in enumerate(editions):
             if ed["url"] in done_editions:
@@ -2555,10 +2883,19 @@ class MYPScraper:
             log.info(f"\n[{i+1}/{len(editions)}] 📦 {ed['title']}")
             _ed_t0 = time.perf_counter()  # loop plumbing: tempo por edição
 
-            product_urls = self.get_edition_products(ed["url"])
+            try:
+                product_urls = self.get_edition_products(ed["url"])
+            except PageFailed as exc:
+                self._skip_failed_page(f"edição {ed['title']}", ed["url"], exc)
+                continue
+            self._page_ok(ed["url"])
             if max_products:
                 product_urls = product_urls[:max_products]
             log.info(f"  → {len(product_urls)} products found")
+            if not product_urls:
+                log.warning(f"  ⚠️ '{ed['title']}': nenhum produto na listagem.")
+                self.coverage_warnings.append(
+                    f"edição sem nenhum produto na listagem: {ed['title']}")
 
             # v5.12: prefill batch dos preços TCG do set (1 request no lugar de N
             # por-card). Só quando há câmbio e a edição mapeia a um setcode; cards
@@ -2592,12 +2929,24 @@ class MYPScraper:
                     log.info(f"  Scanning {j+1}/{len(product_urls)}...")
 
                 try:
-                    card = self.scrape_product(purl, ed["title"])
+                    try:
+                        card = self.scrape_product(purl, ed["title"])
+                    except PageFailed as exc:
+                        self._skip_failed_page("página de carta", purl, exc)
+                        continue
                 except ScanInterrupted:
                     if checkpoint_path:
                         self._save_checkpoint(checkpoint_path, done_editions)
                     raise
+                self._page_ok(purl)
                 self._done_products.add(product_key)
+                extras, self._finish_deals = self._finish_deals, []
+                for extra in extras:
+                    extra.edition_url = ed["url"]
+                    self.cards.append(extra)
+                    log.info(f"  🔥 DEAL (outro acabamento: {extra.tcg_finish}): "
+                             f"{extra.name} | EN NM: R${extra.myp_lowest_en_nm:,.2f} | "
+                             f"TCG: R${extra.tcg_player_price:,.2f}")
                 if not card:
                     if checkpoint_path and (j == 0 or (j + 1) % 10 == 0):
                         self._save_checkpoint(checkpoint_path, done_editions)
@@ -2988,7 +3337,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=1, column=1, value="MYP Arbitrage Scanner").font = title_font
     ws3.cell(row=2, column=1, value=f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}").font = normal
     ws3.cell(row=4, column=1, value="Margin Threshold").font = label_font
-    ws3.cell(row=4, column=2, value=f"{threshold*100:.0f}%").font = normal
+    ws3.cell(row=4, column=2, value=threshold_label(threshold)).font = normal
     ws3.cell(row=5, column=1, value="Language Filter").font = label_font
     ws3.cell(row=5, column=2, value="English (EN)").font = normal
     ws3.cell(row=6, column=1, value="Total EN Cards").font = label_font
@@ -3117,14 +3466,16 @@ Exemplos:
                              chunk_index=args.chunk_index, chunk_total=args.chunk_total,
                              resume=args.resume, checkpoint_path=checkpoint_path)
     except (ScanInterrupted, KeyboardInterrupt) as exc:
-        import json
-        scraper._save_checkpoint(checkpoint_path, getattr(scraper, "_done_editions", set()))
+        # sem nada lido nesta run, não troca um checkpoint bom por um vazio
+        if (scraper.cards or getattr(scraper, "_done_products", None)
+                or not os.path.exists(checkpoint_path)):
+            scraper._save_checkpoint(checkpoint_path,
+                                     getattr(scraper, "_done_editions", set()))
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         generate_xlsx(scraper.cards, output_path, scraper.margin_threshold)
-        Path(output_path + ".status.json").write_text(json.dumps({
-            "status": "partial", "reason": str(exc) or "interrompido pelo operador",
-            "cards": len(scraper.cards), "checkpoint": checkpoint_path,
-        }, ensure_ascii=False), encoding="utf-8")
+        reason = str(exc) or "interrompido pelo operador"
+        write_status(output_path, [reason, *scraper.delivery_warnings()], status="partial",
+                     cards=len(scraper.cards), checkpoint=checkpoint_path)
         log.error(f"COLETA PARCIAL: {exc}; XLSX parcial e checkpoint preservados.")
         raise SystemExit(2)
 
@@ -3142,8 +3493,8 @@ Exemplos:
     # marcar o job como falha. Aggregate ignora chunks que não produziram XLSX.
     is_empty_chunk = (
         args.chunk_total > 1
-        and stats["products_scanned"] == 0
-        and stats["pages_fetched"] > 0  # catalog scrape rodou OK
+        and scraper._editions_matched > 0     # filtro casou, catálogo rodou OK
+        and scraper._editions_selected == 0   # mas nada coube a ESTE chunk
     )
     if is_empty_chunk:
         log.info(
@@ -3153,9 +3504,16 @@ Exemplos:
         )
         _sys.exit(0)
 
-    if not cards:
+    if not cards and stats["skipped_low_price"]:
+        # Leu ofertas EN-NM, todas abaixo do piso: resultado legítimo, não falha.
+        log.info(f"✓ {stats['skipped_low_price']} carta(s) EN-NM lidas, nenhuma a partir "
+                 f"de R${args.min_price:.0f}. Planilha vazia gerada.")
+    elif not cards:
+        if os.path.exists(output_path):   # XLSX de uma coleta anterior no mesmo nome
+            write_status(output_path, ["a última coleta não trouxe nenhuma carta; esta "
+                                       "planilha é de uma coleta ANTERIOR"], status="failed")
         # Distinção: filter typo vs site/scraper broken
-        if args.editions:
+        if args.editions and not scraper._editions_matched:
             log.error(
                 f"❌ --editions filter ({', '.join(args.editions)}) não casou "
                 f"nenhuma edição. Verificar nomes (substring match contra title MYP)."
@@ -3170,7 +3528,8 @@ Exemplos:
         _sys.exit(1)
 
     # v5.4 invariant: muita página fetchada mas zero EN encontrado = scraper broken
-    if stats["pages_fetched"] > 100 and stats["en_found"] == 0:
+    if (stats["pages_fetched"] > 100 and stats["en_found"] == 0
+            and not stats["skipped_low_price"]):
         log.error(
             f"❌ Invariant violation: {stats['pages_fetched']} páginas baixadas "
             f"mas {stats['en_found']} EN cards encontrados. Provável: selector "
@@ -3179,6 +3538,7 @@ Exemplos:
         _sys.exit(1)
 
     generate_xlsx(cards, output_path, scraper.margin_threshold)
+    write_status(output_path, scraper.delivery_warnings())
     print(f"\nDone! Open: {output_path}")
 
 

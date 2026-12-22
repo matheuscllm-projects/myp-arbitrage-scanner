@@ -1,5 +1,47 @@
 # Changelog
 
+## Revisão de erros silenciosos + galerias e acabamentos (2026-12-22)
+
+Nada muda na regra de margem, cortes, câmbio ou NM. Tudo coberto por
+`test_revisao_2026_12_22.py` (offline; falta confirmar num scan local real).
+
+**Corrigido**
+- Carta com a 1ª página da marketplace cheia de PT/JP e **nenhum** EN visível era
+  descartada como "sem vendedor EN" sem olhar as páginas 2+ (Pokémon, DBZ e OP).
+  Agora pagina, desde que o preço ainda caiba na maior compra que daria deal.
+- XLSX **parcial** (scan interrompido) era entregue pelo summary sem aviso. Agora
+  `<xlsx>.status.json` vira um aviso no topo da entrega; some no scan completo e
+  passa pelo aggregate. DBZ/OP interrompidos saem parciais (exit 2), não em traceback.
+- `--resume` aceitava checkpoint de qualquer idade (preço velho como atual): limite
+  de 12h desde o início da coleta. DBZ/OP também conferem o escopo do checkpoint.
+- Referência `mid` (mediana de anúncios, sem venda registrada) saía como deal limpo:
+  o valor é o mesmo, mas a linha vai para "variante/acabamento a validar" com o motivo.
+- Uma falha de rede no tcgcsv tirava o preço real da run inteira só com log de debug:
+  agora 3 tentativas, nova chance por edição e ressalva na entrega.
+- Edição pedida que não existe no MYP, edição sem produtos e listagem cortada em 30
+  páginas viram ressalva. Chunk com edições e zero produtos sai com erro (era exit 0).
+
+- `--resume` também recusa coleta parada há mais de 3h (outra solicitação no mesmo dia).
+- UMA página com erro 5xx permanente parava o grupo inteiro, e o `--resume` parava nela de
+  novo. Agora é pulada com ressalva na entrega; 3 seguidas (site fora) ainda interrompem.
+- DBZ/OP cortavam a entrega em 50 linhas por tabela; deals da 51ª em diante sumiam.
+- DBZ/OP: mesma rede de avisos do Pokémon (filtro sem edição, edição vazia, listagem cortada,
+  preço do grupo que não carregou, com 3 tentativas).
+- `--resume` cujo catálogo falhava gravava um checkpoint vazio por cima do bom.
+- "1 vendedor EN + vendedores não lidos até o fim" saía como deal limpo na entrega; vai
+  para a tabela de validação, como a planilha já fazia.
+- Aggregate de chunk interrompido dizia "com ressalvas"; agora diz "COLETA PARCIAL".
+- `run_weekly_local.ps1` usava 25% e R$80; alinhado à regra vigente (30% e R$50).
+- Corte com casa decimal (`--threshold 32.5`) era relido como 32% pela entrega.
+- Edição em que tudo está abaixo do piso não é mais tratada como scanner quebrado (exit 1).
+
+**Melhorado**
+- Galerias com numeração própria (GG Crown Zenith, TG de Brilliant Stars a Silver
+  Tempest, Shiny Vault de Hidden/Shining Fates) usam o preço real do tcgcsv.
+- Deal em OUTRO acabamento da mesma página (ex. Reverse Holo atrás de uma Normal mais
+  barata, ou abaixo do piso) ganha linha própria, só com match VERIFIED; a coluna
+  `Carta` mostra "— versão Reverse Holofoil".
+
 ## Margem sobre a VENDA + ROI em coluna separada (2026-11-24)
 
 **BASE DA MARGEM MUDOU — relatórios antigos e novos NÃO são comparáveis.**

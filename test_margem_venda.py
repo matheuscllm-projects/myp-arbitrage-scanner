@@ -126,7 +126,7 @@ def test_dbz_op_filtro_e_summary_fronteira_e_roi(tmp_path, mod, gen, cls):
     md = tmp_path / "x.md"
     assert summ.build_markdown(str(p), str(md)) == 0
     txt = md.read_text(encoding="utf-8")
-    limpos = txt.split("Top 50 deals limpos")[1].split("\n## ")[0]
+    limpos = txt.split("Deals limpos")[1].split("\n## ")[0]
     assert "Borda" in limpos and "SoRoi" not in txt
 
 
