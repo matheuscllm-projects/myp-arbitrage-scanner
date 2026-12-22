@@ -52,6 +52,7 @@ V520_MATCH_COLUMNS = [
     "MYP Finish", "TCG Finish", "TCG Product ID", "TCG Product Name",
     "Match Status", "Match Reason",
     "ROI aquisição %",   # informativo, no fim (não desloca colunas por posição)
+    "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",   # sinais de oferta falsa
 ]
 
 # NOTE (v5.8.8, 2026-05-29): PT_CONDITION_MARKERS / EN_CONDITION_MARKERS foram

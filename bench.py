@@ -116,7 +116,7 @@ def _product_html(num: int) -> str:
         f'<tr><td><span class="flag-icon" title="Inglês"></span></td>'
         f'<td class="estoque-lista-qualidadenome">NM - Quase nova</td>'
         f'<td class="estoque-lista-nomeenfoil">Normal</td>'
-        f"<td>R$ 100,00</td></tr>"
+        f"<td>R$ 120,00</td></tr>"  # margem entre o corte e 50% (acima = "possível lixo")
         f"</tbody></table></body></html>"
     )
 
@@ -189,13 +189,14 @@ def run_once(args) -> tuple[float, dict]:
     # com margem ≥ threshold (mesma definição do summary do scanner, L1615).
     # `deals_clean` exclui tcg_suspect (o que de fato entra na sheet 🔥 Deals)
     # e, v5.20, Match Status REVIEW (variante/acabamento TCG sem match único —
-    # vai pro balde "validar" do summary, não pro limpo).
+    # vai pro balde "validar" do summary, não pro limpo) e os sinais de preço.
     stats = dict(sc._stats)
     thr = sc.margin_threshold
     stats["deals"] = sum(1 for c in sc.cards if c.margin_pct and c.margin_pct >= thr)
     stats["deals_clean"] = sum(1 for c in sc.cards
                                if c.margin_pct and c.margin_pct >= thr and not c.tcg_suspect
-                               and c.match_status != "REVIEW")
+                               and c.match_status != "REVIEW"
+                               and not (c.flag_lixo or c.flag_ref_volatil))
     return wall, stats
 
 

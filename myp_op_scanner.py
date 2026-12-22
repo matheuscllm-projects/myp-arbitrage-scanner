@@ -101,6 +101,7 @@ from urllib.parse import quote_plus
 # Infra da PLATAFORMA MYP reusada por import (sessão CF, retry, parser de
 # seller-table NM/EN, paginação marketplace, câmbio).
 from myp_arbitrage_scanner import (
+    JUNK_RATIO,
     BASE_URL,
     MAX_PAGES_PER_EDITION,
     MAX_SELLER_PAGES,
@@ -148,9 +149,6 @@ TCGCSV_OP_BASE = "https://tcgcsv.com/tcgplayer"
 
 MARGIN_THRESHOLD_OP = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_OP = 50.0      # piso canônico de singles da frota
-# Guardas da frota (mesmos valores do dbs/op scanner do CardTrader):
-JUNK_RATIO = 0.5             # MYP < 50% da ref = possível lixo/scam → REVISAR
-VOLATILE_REF_RATIO = 2.0     # market vs menor anúncio TCG >2× → REVISAR
 
 OP_CHECKPOINT_VERSION = 2  # v2: margem sobre a VENDA (checkpoint v1 tinha margem sobre a compra)
 

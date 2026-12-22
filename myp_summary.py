@@ -294,10 +294,27 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         return (str(c.get("Match Status") or "").strip().upper() == "REVIEW"
                 or _is_unsure_seller(c))
 
+    # Sinais contra oferta falsa (colunas do XLSX; planilha antiga → sem sinal).
+    def _price_reasons(c) -> list:
+        out = []
+        if c.get("⚠️ Possível Lixo"):
+            out.append("oferta abaixo da metade da referência")
+        if c.get("⚠️ Ref Volátil"):
+            out.append(f"referência instável: menor anúncio no TCGplayer "
+                       f"{fmt_usd(c.get('TCG Low US$'))}, referência {fmt_usd(c.get('TCG US$'))}")
+        return out
+
     deals_clean = [
         c for c in deals_sorted
         if not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
-        and not _is_review(c)
+        and not _is_review(c) and not _price_reasons(c)
+    ]
+    # Versão certa, mas preço estranho. Quem também é REVIEW fica só no balde de
+    # variante, com os dois motivos (cada deal em UM balde).
+    deals_price = [
+        c for c in deals_sorted
+        if not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
+        and not _is_review(c) and _price_reasons(c)
     ]
     deals_review = [
         c for c in deals_sorted
@@ -313,7 +330,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     # baldes — contagem dupla no stats e o operador validava a mesma linha 2x.
     # Precedência: tcg_suspect é o sinal mais forte (o PREÇO de referência é
     # provavelmente de outra carta → margem fake), então ele fica dono da linha;
-    # o supranumerário fica com o resto. Nenhum deal some: limpos + fallback +
+    # o supranumerário fica com o resto. Nenhum deal some: limpos + preço + fallback +
     # suspect + supranum (+ review, v5.20) = todos os deals ≥threshold, cada
     # um em UM balde.
     deals_supranum = [c for c in deals_sorted
@@ -344,6 +361,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     threshold = summary_data.get("Margin Threshold", "25%")
     lines.append(f"**Cards EN escaneados:** {total} | **Deals (≥{threshold}):** {deals_n} | "
                  f"**Limpos (preço real):** {len(deals_clean)} | "
+                 f"**🚩 Preço a validar:** {len(deals_price)} | "
                  f"**🔎 Variante a validar:** {len(deals_review)} | "
                  f"**Fallback:** {len(deals_fallback)} | "
                  f"**🚨 TCG suspects:** {len(deals_suspect)} | "
@@ -384,6 +402,9 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     deals_clarif = (f" — {len(deals_clean)} deal(s) limpo(s) ≥{threshold} (preço real)"
                     if deals_clean else
                     f" — nenhum deal limpo ≥{threshold} nesta run")
+    if deals_price:
+        deals_clarif += (f"; {len(deals_price)} deal(s) com preço a validar "
+                         f"(bom demais ou referência instável — em balde à parte)")
     if deals_review:
         deals_clarif += (f"; {len(deals_review)} deal(s) com variante/acabamento "
                          f"TCG a validar (referência conservadora — em balde à parte)")
@@ -461,6 +482,49 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
             )
     lines.append("")
 
+    # ── Preço a validar: versão certa, oferta boa demais ou referência instável ──
+    def _review_reasons(c) -> list:
+        out = [(c.get("Match Reason") or "").strip()]
+        if _is_unsure_seller(c):
+            out.insert(0, "só 1 vendedor em inglês e lista de vendedores lida "
+                          "pela metade: confira o idioma na oferta")
+        return out + _price_reasons(c)
+
+    def _reason_table(rows, reasons, margin_title) -> list:
+        """Colunas canônicas do balde limpo + Motivo; os 2 links em toda linha."""
+        out = [f"| # | {margin_title} | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set "
+               "| Raridade | Cond | Qtd | Motivo | Links |",
+               "|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|---|"]
+        for i, c in enumerate(rows, 1):
+            ed = md_cell((c.get("Edition") or "").strip())
+            rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
+            tcg_usd = reference_price(fmt_usd(c.get("TCG US$")), c.get("TCG URL"))
+            motivo = md_cell("; ".join(x for x in reasons(c) if x)) or "—"
+            links = delivery_links(
+                c.get("URL"), c.get("Card Name"), ed,
+                oversized=bool(c.get("⚠️ COLLECTOR#")),
+                tcg_url=c.get("TCG URL"),
+            )
+            out.append(
+                f"| {i} | {fmt_pct(c.get(COL_MARGEM))} | {fmt_pct(c.get(COL_ROI))} | "
+                f"{fmt_brl(c.get('MYP EN NM (R$)'))} | {tcg_usd} | {fmt_brl(c.get('Diff (R$)'))} | "
+                f"{carta_versao(c)} | {ed} | {rarity} | NM | {c.get('NM Sellers') or 0} | "
+                f"{motivo} | {links} |"
+            )
+        return out
+
+    if deals_price:
+        lines.append("## 🚩 Deals com preço a validar (validar manualmente)")
+        lines.append("")
+        lines.append("> A carta e a versão casaram, mas o preço pede conferência: a oferta está "
+                     "**abaixo da metade da referência** (pode ser golpe, engano ou carta errada) "
+                     "**ou** o menor anúncio do TCGplayer está a **mais de 2×** da referência, para "
+                     "cima ou para baixo (preço instável; o menor anúncio pode ser de carta usada). "
+                     "**Pode ser um ótimo deal:** abra a oferta e o Link TCG antes de comprar.")
+        lines.append("")
+        lines.extend(_reason_table(deals_price, _price_reasons, "Margem venda %"))
+        lines.append("")
+
     # ── v5.20: variante/acabamento TCG sem match único (validar manualmente) ──
     # Preço REAL (tcgcsv), mas o join não identificou UM produto/acabamento
     # (ex.: mesmo nº com versões Poké Ball/Master Ball; acabamento MYP que não
@@ -479,32 +543,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
                      "disser **ref = mid**, não há preço de venda: a referência é a mediana "
                      "dos anúncios e a margem **não** é piso.")
         lines.append("")
-        lines.append("| # | Margem venda (piso) | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Motivo | Links |")
-        lines.append("|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|---|")
-        for i, c in enumerate(deals_review, 1):
-            name = c.get("Card Name")
-            carta = carta_versao(c)
-            ed = md_cell((c.get("Edition") or "").strip())
-            rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
-            myp = fmt_brl(c.get("MYP EN NM (R$)"))
-            tcg_usd = reference_price(fmt_usd(c.get("TCG US$")), c.get("TCG URL"))
-            margin = fmt_pct(c.get(COL_MARGEM))
-            diff = fmt_brl(c.get("Diff (R$)"))
-            qty = c.get("NM Sellers") or 0
-            motivos = [(c.get("Match Reason") or "").strip()]
-            if _is_unsure_seller(c):
-                motivos.insert(0, "só 1 vendedor em inglês e lista de vendedores lida "
-                                  "pela metade: confira o idioma na oferta")
-            motivo = md_cell("; ".join(x for x in motivos if x)) or "—"
-            links = delivery_links(
-                c.get("URL"), name, ed,
-                oversized=bool(c.get("⚠️ COLLECTOR#")),
-                tcg_url=c.get("TCG URL"),
-            )
-            lines.append(
-                f"| {i} | {margin} | {fmt_pct(c.get(COL_ROI))} | {myp} | {tcg_usd} | {diff} | "
-                f"{carta} | {ed} | {rarity} | NM | {qty} | {motivo} | {links} |"
-            )
+        lines.extend(_reason_table(deals_review, _review_reasons, "Margem venda (piso)"))
         lines.append("")
 
     # ── Deals com flag SIR (alto risco) ──

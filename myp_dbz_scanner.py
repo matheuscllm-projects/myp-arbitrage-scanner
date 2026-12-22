@@ -97,9 +97,11 @@ from myp_arbitrage_scanner import (
     ScanInterrupted,
     checkpoint_age_hours,
     checkpoint_stale,
+    JUNK_RATIO,
     fetch_usd_brl,
     log,
     marketplace_hides_en,
+    ref_volatile,
     tcgcsv_get,
     threshold_label,
     write_status,
@@ -124,9 +126,6 @@ TCGCSV_DBZ_USER_AGENT = (
 
 MARGIN_THRESHOLD_DBZ = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_DBZ = 50.0      # piso canônico de singles da frota
-# Guardas da frota (mesmos valores do dbs_scanner do CardTrader):
-JUNK_RATIO = 0.5              # MYP < 50% da ref = possível lixo/scam → REVISAR
-VOLATILE_REF_RATIO = 2.0      # market vs menor anúncio TCG divergindo >2× → REVISAR
 
 DBZ_CHECKPOINT_VERSION = 2  # v2: margem sobre a VENDA (checkpoint v1 tinha margem sobre a compra)
 
@@ -404,16 +403,6 @@ def pick_subtype(prices: dict, prefer_foil: bool = False) -> Optional[tuple[str,
                 return k, avail[k]
     key = min(avail, key=lambda k: avail[k])
     return key, avail[key]
-
-
-def ref_volatile(market_usd: Optional[float], low_usd: Optional[float]) -> bool:
-    """Menor anúncio ATUAL do TCGplayer diverge do market em >2× (qualquer
-    direção) = referência volátil/fina → sinal-only, rebaixa pra REVISAR
-    (mesma guarda do dbs_scanner da frota)."""
-    if not market_usd or not low_usd or market_usd <= 0 or low_usd <= 0:
-        return False
-    ratio = max(market_usd, low_usd) / min(market_usd, low_usd)
-    return ratio > VOLATILE_REF_RATIO
 
 
 def _name_cascade(cands: list[dict], en_name: str,

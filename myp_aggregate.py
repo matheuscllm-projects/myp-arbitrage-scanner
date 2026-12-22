@@ -127,6 +127,10 @@ def card_from_row(headers: list[str], row: tuple) -> CardData | None:
     card.tcg_product_name = rec.get("TCG Product Name") or ""
     card.match_status = rec.get("Match Status") or ""
     card.match_reason = rec.get("Match Reason") or ""
+    # Sinais contra oferta falsa: sem isto a linha voltaria ao balde limpo.
+    card.tcg_low_usd = rec.get("TCG Low US$")
+    card.flag_lixo = bool(rec.get("⚠️ Possível Lixo"))
+    card.flag_ref_volatil = bool(rec.get("⚠️ Ref Volátil"))
     # margin_brl: derived
     if card.tcg_player_price and card.myp_lowest_en_nm:
         card.margin_brl = card.tcg_player_price - card.myp_lowest_en_nm
