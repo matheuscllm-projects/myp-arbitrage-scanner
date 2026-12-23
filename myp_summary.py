@@ -357,7 +357,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
 
     # Stats line
     total = summary_data.get("Total EN Cards", len(all_cards))
-    deals_n = summary_data.get("Deals Found (clean)", summary_data.get("Deals Found", len(deals)))
+    deals_n = len(deals)   # total; "Deals Found (clean)" do XLSX conta só os limpos
     threshold = summary_data.get("Margin Threshold", "25%")
     lines.append(f"**Cards EN escaneados:** {total} | **Deals (≥{threshold}):** {deals_n} | "
                  f"**Limpos (preço real):** {len(deals_clean)} | "

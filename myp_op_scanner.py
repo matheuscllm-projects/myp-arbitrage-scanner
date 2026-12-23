@@ -733,12 +733,13 @@ class MYPOpScraper(MYPScraper):
                     self._stats["seller_page_fetch_failures"] += 1
                     break
                 mkt = page_soup.select_one("#lista-anuncio-demais-vendedores")
-                if mkt is None:
+                pst = self._parse_seller_table(mkt) if mkt is not None else None
+                if pst is None or not pst["max_price"]:
+                    # página anunciada sem oferta legível = não lida (até a última)
+                    truncation_risk = True
                     if pg < pages:
-                        truncation_risk = True
                         self._stats["seller_page_empty_early"] += 1
                     break
-                pst = self._parse_seller_table(mkt)
                 en_prices.extend(pst["en_prices"])
                 en_sellers += pst["en"]
                 if pst["jumbo"]:

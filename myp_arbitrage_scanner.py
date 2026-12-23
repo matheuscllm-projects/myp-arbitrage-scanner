@@ -2448,24 +2448,21 @@ class MYPScraper:
                 # páginas, então parseamos APENAS o container marketplace pra não
                 # recontar lojistas (que apareceriam de novo no reload completo).
                 mkt = page_soup.select_one("#lista-anuncio-demais-vendedores")
-                if mkt is None:
-                    # Sem container marketplace nesta página. Se a página 1
-                    # prometia MAIS páginas (pg < pages_to_fetch), isto é um fim
-                    # INESPERADO (glitch transitório / drift de layout), não
-                    # natural → marca risco residual em vez de assumir cobertura
-                    # completa silenciosamente (v5.19.1: antes esse `break`
-                    # também pulava o residual-risk do for/else abaixo).
+                pst = self._parse_seller_table(mkt) if mkt is not None else None
+                if pst is None or not pst["max_price"]:
+                    # A página 1 anunciou esta página, mas ela veio sem o bloco
+                    # de vendedores ou sem nenhum preço legível: não foi lida.
+                    # Vale também para a ÚLTIMA página → risco residual sempre.
+                    # O contador segue só para o fim ANTES da última.
+                    truncation_risk = True
                     if pg < pages_to_fetch:
-                        truncation_risk = True
                         self._stats["seller_page_empty_early"] += 1
-                        log.warning(
-                            f"  ⚠️ {card.name or url}: página {pg} de "
-                            f"{pages_to_fetch} sem container marketplace "
-                            f"(página 1 indicava {max_seller_page}) — fim "
-                            f"inesperado, EN-NM pode seguir truncado."
-                        )
+                    log.warning(
+                        f"  ⚠️ {card.name or url}: página {pg} de "
+                        f"{pages_to_fetch} sem oferta legível (página 1 "
+                        f"indicava {max_seller_page}) — EN-NM pode seguir truncado."
+                    )
                     break
-                pst = self._parse_seller_table(mkt)
                 en_prices.extend(pst["en_prices"])
                 en_offers.extend(pst["en_offers"])
                 en_sellers += pst["en"]
@@ -3357,7 +3354,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     )
     for i, card in enumerate(deals, 2):
         write_card_row(ws1, i, card)
-        if margem_passa(card.margin_pct, 0.50):
+        if margem_passa(card.margin_pct, 0.50) and card.match_status != "REVIEW":
             for col in range(1, 4):
                 ws1.cell(row=i, column=col).fill = green_fill
 
@@ -3436,8 +3433,12 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=5, column=2, value="English (EN)").font = normal
     ws3.cell(row=6, column=1, value="Total EN Cards").font = label_font
     ws3.cell(row=6, column=2, value=len(cards)).font = normal
+    # Limpos = sem versão a conferir e sem preço a validar (iguais à entrega);
+    # os demais seguem na aba 🔥 Deals com o motivo.
+    clean = [d for d in deals if d.match_status != "REVIEW"
+             and not (d.flag_lixo or d.flag_ref_volatil)]
     ws3.cell(row=7, column=1, value="Deals Found (clean)").font = label_font
-    ws3.cell(row=7, column=2, value=len(deals)).font = bold_green
+    ws3.cell(row=7, column=2, value=len(clean)).font = bold_green
     # v5.8: surface TCG suspects + truncation risks no Summary
     ws3.cell(row=8, column=1, value="🚨 TCG Suspects").font = label_font
     ws3.cell(row=8, column=2, value=len(suspects)).font = normal
@@ -3448,8 +3449,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=9, column=2, value=len(review_deals)).font = normal
 
     ws3.cell(row=10, column=1, value="Top 10 Deals:").font = Font(bold=True, size=12, name="Arial")
-    top10 = [d for d in deals if not (d.flag_lixo or d.flag_ref_volatil)][:10]
-    for i, d in enumerate(top10, 11):
+    for i, d in enumerate(clean[:10], 11):
         ws3.cell(row=i, column=1, value=d.name).font = normal
         margin_cell = ws3.cell(row=i, column=2, value=f"{d.margin_pct*100:.1f}% — R${d.margin_brl:,.2f}")
         margin_cell.font = bold_green

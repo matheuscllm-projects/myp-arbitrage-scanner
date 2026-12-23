@@ -4,8 +4,9 @@ Pra cada deal no sheet '🔥 Deals' do XLSX input:
   1. Scrape URL do produto MYP
   2. Extrai `.estat-tcg` (TCG declarado) E `.estatistica-ultimo` (última venda real)
   3. Calcula ratio. Se > 10x = tcg_suspect.
-  4. Gera novo XLSX com 3 sheets:
+  4. Gera novo XLSX com 4 sheets de linhas:
      - 🔥 Deals Limpos (sobreviventes)
+     - 🔎 A conferir (versão em REVIEW, sem URL ou página que não abriu)
      - 🚨 TCG Suspect (filtrados por sanity check)
      - All EN Cards (cópia inalterada)
 
@@ -95,6 +96,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
     headers = [c.value for c in next(deals_ws.iter_rows(min_row=1, max_row=1))]
     url_idx = headers.index("URL")
     name_idx = headers.index("Card Name")
+    status_idx = headers.index("Match Status") if "Match Status" in headers else None
 
     rows = list(deals_ws.iter_rows(min_row=2, values_only=True))
     log.info(f"Total deals to revalidate: {len(rows)}")
@@ -102,6 +104,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
     scraper = MYPScraper()
 
     clean = []
+    review = []   # (linha, motivo): nunca entra nos limpos sem confirmação
     suspect = []
     skipped_no_name = 0
 
@@ -112,13 +115,13 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
         url = row[url_idx]
         name = row[name_idx]
         if not url:
-            clean.append(row)
+            review.append((row, "sem URL para revalidar"))
             continue
 
         result = revalidate_url(scraper, url)
         if "error" in result:
-            log.warning(f"  [{i}/{len(rows)}] {name[:50]}: error={result['error']} — keeping in clean")
-            clean.append(row)
+            log.warning(f"  [{i}/{len(rows)}] {name[:50]}: error={result['error']} — a conferir")
+            review.append((row, f"página não abriu: {result['error']}"))
             continue
 
         if result["suspect"]:
@@ -128,6 +131,9 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
                 f"(ratio={result['ratio']:.1f}x)"
             )
             suspect.append((row, result))
+        elif status_idx is not None and row[status_idx] == "REVIEW":
+            log.info(f"  [{i}/{len(rows)}] A CONFERIR {name[:50]} (versão não confirmada)")
+            review.append((row, "versão não confirmada (REVIEW)"))
         else:
             ratio_str = f"{result['ratio']:.1f}x" if result['ratio'] else "n/a"
             log.info(f"  [{i}/{len(rows)}] OK {name[:50]} (ratio={ratio_str})")
@@ -139,20 +145,20 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
         if i % 50 == 0:
             print(
                 f"  ... progress: {i}/{len(rows)} processed "
-                f"({len(clean)} clean, {len(suspect)} suspect)",
+                f"({len(clean)} clean, {len(review)} review, {len(suspect)} suspect)",
                 flush=True,
             )
 
         time.sleep(delay)
 
-    log.info(f"\n=== Resultado: {len(clean)} limpos | {len(suspect)} suspeitos ===\n")
+    log.info(f"\n=== Resultado: {len(clean)} limpos | {len(review)} a conferir | {len(suspect)} suspeitos ===\n")
 
     # v5.8.6 bug #2: detect silent failure where 100% rows were skipped because
     # Card Name was None (e.g. upstream wrote =HYPERLINK formulas instead of
     # plain strings — see add_card_hyperlinks.py v5.8.6 bug #1 fix). Without
     # this guard the script exits 0 with empty output and the operator only
     # notices when they open the XLSX and find empty Deals sheet.
-    processed = len(clean) + len(suspect)
+    processed = len(clean) + len(review) + len(suspect)
     if processed == 0 and len(rows) > 0:
         log.error(
             f"REVALIDATE FAILED: 0/{len(rows)} rows processed "
@@ -173,6 +179,15 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
         ws_clean.append(r)
     _style_header(ws_clean, headers, fill="C6EFCE")
     _apply_data_formats(ws_clean, headers)
+
+    # A conferir
+    review_headers = headers + ["Motivo"]
+    ws_rev = wb_out.create_sheet("🔎 A conferir")
+    ws_rev.append(review_headers)
+    for r, motivo in review:
+        ws_rev.append(list(r) + [motivo])
+    _style_header(ws_rev, review_headers, fill="FFEB9C")
+    _apply_data_formats(ws_rev, review_headers)
 
     # Suspect Deals
     susp_headers = headers + ["TCG Decl Re-check", "Last Sale", "Ratio"]
@@ -199,6 +214,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
     ws_sum.append(["Input file", str(input_xlsx.name)])
     ws_sum.append(["Total deals revalidated", len(rows)])
     ws_sum.append(["Deals limpos", len(clean)])
+    ws_sum.append(["Deals a conferir", len(review)])
     ws_sum.append(["Deals suspeitos (filtrados)", len(suspect)])
     ws_sum.append(["Suspect ratio threshold", f">{SUSPECT_RATIO}x"])
 
