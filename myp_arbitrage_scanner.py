@@ -2500,6 +2500,8 @@ class MYPScraper:
         lowest_en = min(en_prices)
         card.language = "EN"
         card.condition = "NM"
+        # antes do piso: as linhas de outro acabamento herdam este aviso
+        card.en_truncation_risk = truncation_risk
         if lowest_en < self.min_price:
             self._stats["skipped_low_price"] += 1
             # a oferta mais barata está abaixo do piso, mas a carta pode ter
@@ -2520,7 +2522,6 @@ class MYPScraper:
         finish_labels = sorted(_labels, key=lambda x: (x is None, x or ""))
         card.myp_finish = "/".join(finish_label_display(l) for l in finish_labels)
         card.en_nm_sellers = en_sellers
-        card.en_truncation_risk = truncation_risk
         # v5.8.3 (2026-05-18): 1 seller EN só = risco de mislabeling
         # (caso Flareon VMAX 018/203 Prize Pack: seller único listava como EN
         # carta sem print EN). Flag pra Validate Manually em vez de skip,
@@ -2751,7 +2752,7 @@ class MYPScraper:
                 card, rarity=rarity, myp_lowest_en_nm=price, tcg_player_price=ref,
                 tcg_real_usd=q["usd"], tcg_source="tcgcsv", tcg_suspect=False,
                 margin_pct=margin, roi_pct=roi(ref, price), margin_brl=ref - price,
-                en_nm_sellers=len(prices), en_truncation_risk=False,
+                en_nm_sellers=len(prices),   # en_truncation_risk vem de `card`
                 single_en_seller_risk=len(prices) < self.min_en_sellers,
                 oversized_collector_risk=bool(
                     num and int(num.group(1)) > int(num.group(2)) and rarity == "Comum"),
@@ -2762,6 +2763,7 @@ class MYPScraper:
                 **price_signals(price, ref, q["usd"], q["low"])))
             self._stats["price_junk_flags"] += out[-1].flag_lixo
             self._stats["ref_volatile_flags"] += out[-1].flag_ref_volatil
+            self._stats["en_truncation_risks"] += out[-1].en_truncation_risk
             self._stats["finish_variant_deals"] += 1
         return out
 

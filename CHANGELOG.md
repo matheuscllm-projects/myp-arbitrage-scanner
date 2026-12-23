@@ -1,5 +1,16 @@
 # Changelog
 
+## Versão confirmada e lista cortada (2026-12-23)
+
+Dois erros de preço no Pokémon. Margem, cortes, câmbio e NM não mudam. Testes em
+`test_precos_rodada_b.py` (offline).
+- **Juntar chunks:** com a mesma carta repetida, ficava a linha que chegasse primeiro,
+  mesmo sem versão confirmada. Agora vale a confirmada (VERIFIED). No mesmo chunk, a
+  oferta a conferir e a confirmada aparecem as duas, como no scan direto.
+- **Outro acabamento:** a linha extra (ex. Reverse Holo) dizia sempre que a lista de
+  ofertas em inglês estava completa. Agora repete o aviso `⚠️ EN Trunc` da página, também
+  quando a oferta mais barata está abaixo do piso. Com um só vendedor, vai para conferência.
+
 ## Sinais contra oferta falsa no Pokémon (2026-12-22)
 
 O scanner Pokémon ganha os dois sinais que DBZ e One Piece já tinham. O preço mínimo do

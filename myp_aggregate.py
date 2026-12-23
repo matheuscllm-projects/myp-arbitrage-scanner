@@ -202,7 +202,7 @@ def main() -> int:
     for p in paths:
         log.info(f"  • {p}")
 
-    all_cards: list[CardData] = []
+    chunks: list[list[CardData]] = []
     worst = "incomplete"
     problems: list[str] = []   # chunk parcial/ilegível → aviso na entrega
     for p in paths:
@@ -220,23 +220,28 @@ def main() -> int:
         log.info(f"  {p.name}: {len(chunk_cards)} cards")
         if not chunk_cards:
             problems.append(f"{p.name}: sem nenhuma carta (ausente, ilegível ou vazio)")
-        all_cards.extend(chunk_cards)
+        chunks.append(chunk_cards)
 
     # Dedupe por product_url (defensivo — interleaved chunks NÃO deveriam
     # gerar duplicatas, mas se o operador rodar 2 chunks que se sobrepõem
-    # acidentalmente, evita inflar o relatório)
-    seen_urls: set[str] = set()
-    deduped: list[CardData] = []
-    duplicates = 0
-    for c in all_cards:
-        # mesma página pode render mais de um acabamento (versões distintas)
-        key = (f"{c.product_url or f'{c.name}|{c.edition}'}"
-               f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
-        if key in seen_urls:
-            duplicates += 1
-            continue
-        seen_urls.add(key)
-        deduped.append(c)
+    # acidentalmente, evita inflar o relatório).
+    # Entre chunks vale o primeiro, salvo se só o seguinte tem a versão
+    # confirmada (VERIFIED). Dentro do MESMO chunk, a oferta a conferir e a
+    # VERIFIED da mesma referência são ofertas distintas: ficam as duas, como
+    # no scan direto.
+    best: dict[str, dict[bool, CardData]] = {}
+    for chunk_cards in chunks:
+        rows: dict[str, dict[bool, CardData]] = {}
+        for c in chunk_cards:
+            # mesma página pode render mais de um acabamento (versões distintas)
+            key = (f"{c.product_url or f'{c.name}|{c.edition}'}"
+                   f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
+            rows.setdefault(key, {}).setdefault(c.match_status == "VERIFIED", c)
+        for key, found in rows.items():
+            if key not in best or (True in found and True not in best[key]):
+                best[key] = found
+    deduped = [c for found in best.values() for c in found.values()]
+    duplicates = sum(map(len, chunks)) - len(deduped)
 
     if duplicates:
         log.warning(f"  {duplicates} duplicates removidas (mesma product_url ou name+edition)")
