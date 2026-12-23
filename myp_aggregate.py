@@ -240,6 +240,14 @@ def main() -> int:
         for key, found in rows.items():
             if key not in best or (True in found and True not in best[key]):
                 best[key] = found
+            elif True in found and False in found:   # a ordem dos chunks não conta
+                best[key].setdefault(False, found[False])
+    for found in best.values():
+        # sem status ao lado da confirmada: não pode sair como negócio limpo
+        if len(found) == 2 and not found[False].match_status:
+            found[False].match_status = "REVIEW"
+            found[False].match_reason = ("versão não confirmada: outra oferta da mesma "
+                                         "carta tem a versão confirmada")
     deduped = [c for found in best.values() for c in found.values()]
     duplicates = sum(map(len, chunks)) - len(deduped)
 

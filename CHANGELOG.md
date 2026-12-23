@@ -6,10 +6,13 @@ Dois erros de preço no Pokémon. Margem, cortes, câmbio e NM não mudam. Teste
 `test_precos_rodada_b.py` (offline).
 - **Juntar chunks:** com a mesma carta repetida, ficava a linha que chegasse primeiro,
   mesmo sem versão confirmada. Agora vale a confirmada (VERIFIED). No mesmo chunk, a
-  oferta a conferir e a confirmada aparecem as duas, como no scan direto.
+  oferta a conferir e a confirmada aparecem as duas, como no scan direto, em qualquer
+  ordem dos chunks. Se a outra oferta estiver sem status, sai como REVIEW, com o motivo.
 - **Outro acabamento:** a linha extra (ex. Reverse Holo) dizia sempre que a lista de
   ofertas em inglês estava completa. Agora repete o aviso `⚠️ EN Trunc` da página, também
   quando a oferta mais barata está abaixo do piso. Com um só vendedor, vai para conferência.
+  O aviso também sai quando há páginas de vendedores não lidas e o preço desse acabamento é
+  maior que o último preço visto na página 1 (pode haver oferta menor adiante).
 
 ## Sinais contra oferta falsa no Pokémon (2026-12-22)
 

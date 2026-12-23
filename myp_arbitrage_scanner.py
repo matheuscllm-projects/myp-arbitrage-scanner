@@ -2397,6 +2397,13 @@ class MYPScraper:
         # então só paginamos sob o gate (não em todo produto). Single-session
         # sequencial respeitando self.delay — NÃO paralelizar (CloudFlare 403).
         truncation_risk = False
+        # Páginas 2+ não lidas: maior preço da página 1 da marketplace. Outro
+        # acabamento mais caro que isso pode ter oferta menor lá adiante.
+        unread_from = None
+        if max_seller_page >= 2:
+            unread_from = max((st["max_price"] for t, st in zip(seller_tables, per_table_stats)
+                               if t.find_parent(id="lista-anuncio-demais-vendedores")),
+                              default=0.0)
         too_expensive = False   # parou porque nenhum EN adiante daria deal
         # v5.10.1 (2026-06-07): cost gate. Um card só vira deal se MYP-EN ≥
         # min_price E margem ≥ threshold ⟹ TCG ≥ min_price/(1−threshold) >
@@ -2419,6 +2426,7 @@ class MYPScraper:
         if page1_truncation_gate and max_seller_page >= 2 and not can_be_deal:
             self._stats["pagination_skipped_low_tcg"] += 1
         elif page1_truncation_gate and max_seller_page >= 2:
+            unread_from = None   # falha ou limite daqui em diante: truncation_risk
             pages_to_fetch = min(max_seller_page, MAX_SELLER_PAGES)
             log.info(
                 f"  📄 Truncation gate: paginando marketplace de {card.name or url} "
@@ -2507,7 +2515,7 @@ class MYPScraper:
             # a oferta mais barata está abaixo do piso, mas a carta pode ter
             # outro acabamento (ex. Reverse Holo) acima dele e valendo mais.
             self._finish_deals = self._finish_deals_for(
-                card, en_offers, edition_name, name_en, page_text)
+                card, en_offers, edition_name, name_en, page_text, unread_from)
             return None
 
         card.myp_lowest_en_nm = min(en_prices)
@@ -2688,7 +2696,7 @@ class MYPScraper:
             )
 
         self._finish_deals = self._finish_deals_for(
-            card, en_offers, edition_name, name_en, page_text)
+            card, en_offers, edition_name, name_en, page_text, unread_from)
         return card
 
     @staticmethod
@@ -2713,7 +2721,8 @@ class MYPScraper:
         return self._real_tcg_brl(card_name, edition_name) or 0.0
 
     def _finish_deals_for(self, card: CardData, en_offers: list, edition_name: str,
-                          name_en: str, page_text: str) -> list:
+                          name_en: str, page_text: str,
+                          unread_from: Optional[float] = None) -> list:
         """Deals em OUTRO acabamento da mesma página.
 
         A página mistura as versões (Normal, Reverse Holo…) e a linha principal
@@ -2721,7 +2730,8 @@ class MYPScraper:
         ficava invisível atrás da Normal de R$60 (ou de R$15, abaixo do piso).
         Só entra o que é inequívoco: rótulo casa UM produto+acabamento do tcgcsv
         (VERIFIED), diferente dos já vistos em ofertas mais baratas, no piso e
-        no corte de margem."""
+        no corte de margem. `unread_from`: há páginas não lidas, com ofertas a
+        partir desse preço (None = tudo lido)."""
         by_label: dict = {}
         for price, label in en_offers:
             by_label.setdefault(label, []).append(price)
@@ -2752,7 +2762,9 @@ class MYPScraper:
                 card, rarity=rarity, myp_lowest_en_nm=price, tcg_player_price=ref,
                 tcg_real_usd=q["usd"], tcg_source="tcgcsv", tcg_suspect=False,
                 margin_pct=margin, roi_pct=roi(ref, price), margin_brl=ref - price,
-                en_nm_sellers=len(prices),   # en_truncation_risk vem de `card`
+                en_nm_sellers=len(prices),
+                en_truncation_risk=card.en_truncation_risk or (
+                    unread_from is not None and unread_from < price),
                 single_en_seller_risk=len(prices) < self.min_en_sellers,
                 oversized_collector_risk=bool(
                     num and int(num.group(1)) > int(num.group(2)) and rarity == "Comum"),
