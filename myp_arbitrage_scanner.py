@@ -3315,7 +3315,9 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
                 # is "Margem venda %" — value is stored as fraction (e.g. 0.483)
                 # so format must render as percentage to match semantics.
                 c.number_format = '0.00%'
-                if margem_passa(v, 0.50):
+                if card.match_status == "REVIEW" or card.tcg_source not in _REAL_SOURCES:
+                    pass   # a conferir ou referência só do MYP: a margem pode ser falsa, sem cor
+                elif margem_passa(v, 0.50):
                     c.font = bold_green
                     c.fill = green_fill
                 elif margem_passa(v, threshold):
@@ -3381,7 +3383,8 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     )
     for i, card in enumerate(deals, 2):
         write_card_row(ws1, i, card)
-        if margem_passa(card.margin_pct, 0.50) and card.match_status != "REVIEW":
+        if (margem_passa(card.margin_pct, 0.50) and card.match_status != "REVIEW"
+                and card.tcg_source in ("pokemontcg.io", "tcgcsv")):
             for col in range(1, 4):
                 ws1.cell(row=i, column=col).fill = green_fill
 
@@ -3463,8 +3466,8 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     # Limpos pela mesma regra da entrega, lida da linha que ela vai ler;
     # os demais seguem na aba 🔥 Deals com o motivo.
     from myp_summary import is_clean   # tardio: myp_summary importa este módulo
-    clean = [d for i, d in enumerate(deals, 2)
-             if is_clean(dict(zip(headers, (c.value for c in ws1[i]))))]
+    linhas = ws1.iter_rows(min_row=2, values_only=True)   # uma passada: ws1[i] relê a aba toda
+    clean = [d for d, row in zip(deals, linhas) if is_clean(dict(zip(headers, row)))]
     ws3.cell(row=7, column=1, value="Deals Found (clean)").font = label_font
     ws3.cell(row=7, column=2, value=len(clean)).font = bold_green
     # v5.8: surface TCG suspects + truncation risks no Summary

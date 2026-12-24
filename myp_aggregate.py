@@ -25,6 +25,7 @@ import argparse
 import glob
 import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 
 # UTF-8 stdout obrigatório no Windows (emoji nas sheets).
@@ -170,6 +171,51 @@ def load_chunk_cards(xlsx_path: Path) -> list[CardData]:
         wb.close()
 
 
+def _lido_em(ofertas: dict) -> datetime | None:
+    """Hora da leitura pela coluna "Updated" (hora local, sem fuso); None se alguma não dá para saber."""
+    horas = []
+    for c in ofertas.values():
+        v = c.last_updated
+        if not isinstance(v, datetime):
+            try:
+                v = datetime.strptime(str(v).strip(), "%Y-%m-%d %H:%M")
+            except ValueError:
+                return None
+        horas.append(v)
+    return max(horas)
+
+
+def _confirmada_vale(a: CardData, b: CardData) -> CardData:
+    """Mesma oferta e mesmo preço: a confirmada; depois a marcada a conferir; depois a primeira."""
+    ordem = ("VERIFIED", "REVIEW", "")
+    return min(a, b, key=lambda c: ordem.index(c.match_status) if c.match_status in ordem else 1)
+
+
+def _juntar(velha: dict, nova: dict) -> dict:
+    """Duas leituras (preço do MYP → carta) da mesma oferta, de arquivos diferentes."""
+    juntas = {p: _confirmada_vale(velha[p], nova[p]) for p in velha if p in nova}
+    so_velha = {p: c for p, c in velha.items() if p not in nova}
+    so_nova = {p: c for p, c in nova.items() if p not in velha}
+    antes, depois = _lido_em(velha), _lido_em(nova)
+    if antes and depois and antes != depois:          # preço diferente: vale a mais nova
+        resto = so_nova if depois > antes else so_velha
+    elif so_velha and so_nova and (len(velha) > 1 or len(nova) > 1):
+        resto = {**so_velha, **so_nova}               # uma leitura já traz várias ofertas: não dá para parear
+    elif so_velha and so_nova:                        # sem ordem: fica a linha a conferir
+        soltas = {**so_velha, **so_nova}
+        resto = {p: c for p, c in soltas.items() if c.match_status != "VERIFIED"}
+        if not resto:
+            p = max(soltas, key=lambda x: x or 0)
+            soltas[p].match_status = "REVIEW"
+            soltas[p].match_reason = "preço diferente em duas leituras sem data que diga a mais nova"
+            resto = {p: soltas[p]}
+        for c in resto.values():
+            c.match_status = c.match_status or "REVIEW"   # sem status também não sai limpa
+    else:                                             # só há oferta a mais de um lado
+        resto = so_velha or so_nova
+    return {**juntas, **resto}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Aggregate múltiplos chunks XLSX em um único relatório MYP",
@@ -225,38 +271,30 @@ def main() -> int:
     # Dedupe por product_url (defensivo — interleaved chunks NÃO deveriam
     # gerar duplicatas, mas se o operador rodar 2 chunks que se sobrepõem
     # acidentalmente, evita inflar o relatório).
-    # A confirmada é uma por produto e acabamento. No mesmo arquivo, cada oferta a
-    # conferir é identificada por versão anunciada e preço do MYP e todas ficam.
-    # Outro arquivo com a mesma página é releitura: a oferta já vista (mesma versão)
-    # não entra de novo, e vale o primeiro, salvo se só o seguinte tem a confirmada.
-    best: dict[str, dict] = {}
-    for chunk_cards in chunks:
-        rows: dict[str, dict] = {}
-        for c in chunk_cards:
-            # mesma página pode render mais de um acabamento (versões distintas)
-            key = (f"{c.product_url or f'{c.name}|{c.edition}'}"
-                   f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
-            offer = True if c.match_status == "VERIFIED" else (c.myp_finish, c.myp_lowest_en_nm)
-            rows.setdefault(key, {}).setdefault(offer, c)
-        for key, found in rows.items():
-            old = best.setdefault(key, {})
-            if True in found and True not in old:   # este arquivo manda nas versões que traz
-                versions = {o[0] for o in found if o is not True}
-                old = best[key] = {o: c for o, c in old.items() if o[0] not in versions}
-            versions = {o[0] for o in old if o is not True}
-            for offer, c in found.items():
-                if offer is True or offer[0] not in versions:
-                    old.setdefault(offer, c)
-
+    # Identidade da oferta: página, produto e acabamento anunciado. Status e preço
+    # não entram: dentro de um arquivo, preços diferentes são ofertas diferentes;
+    # entre arquivos é releitura (ver `_juntar`). O XLSX não guarda vendedor nem
+    # link da oferta: duas ofertas iguais em tudo e no preço saem como uma.
     def page(c):
         return c.product_url or f"{c.name}|{c.edition}"
 
-    confirmed = {page(found[True]) for found in best.values() if True in found}
+    best: dict[tuple, dict] = {}
+    for chunk_cards in chunks:
+        rows: dict[tuple, dict] = {}
+        for c in chunk_cards:
+            key = (page(c), c.tcg_product_id, c.myp_finish or c.tcg_finish)
+            found = rows.setdefault(key, {})
+            price = c.myp_lowest_en_nm
+            found[price] = _confirmada_vale(found[price], c) if price in found else c
+        for key, found in rows.items():
+            best[key] = _juntar(best[key], found) if key in best else found
+
+    confirmed = {page(c) for found in best.values() for c in found.values() if c.match_status == "VERIFIED"}
     for found in best.values():
         # sem status (com ou sem identidade TCG) na página que tem a confirmada:
         # não pode sair como negócio limpo
-        for offer, c in found.items():
-            if offer is not True and not c.match_status and page(c) in confirmed:
+        for c in found.values():
+            if not c.match_status and page(c) in confirmed:
                 c.match_status = "REVIEW"
                 c.match_reason = ("versão não confirmada: outra oferta da mesma "
                                   "carta tem a versão confirmada")

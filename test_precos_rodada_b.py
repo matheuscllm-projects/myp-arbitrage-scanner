@@ -37,8 +37,9 @@ def _agrega(monkeypatch, tmp_path, *chunks):
 
 @pytest.mark.parametrize("outro", [R, ""])
 def test_aggregate_verified_que_veio_depois_nao_apaga_a_outra(monkeypatch, tmp_path, outro):
+    """Preço diferente sem "Updated": mesma oferta, fica a que não é confirmada (parecer do 9481a35)."""
     got = _agrega(monkeypatch, tmp_path, [_linha(outro, 60.0)], [_linha(V, 70.0)])
-    assert got == [(R, 60.0), (V, 70.0)]
+    assert got == [(R, 60.0)]
 
 
 def test_aggregate_nao_perde_verified_do_mesmo_chunk(monkeypatch, tmp_path):
@@ -46,7 +47,7 @@ def test_aggregate_nao_perde_verified_do_mesmo_chunk(monkeypatch, tmp_path):
     direto mostra as duas, e o consolidado também tem de mostrar."""
     chunk = [_linha(R, 60.0), _linha(V, 70.0)]
     assert _agrega(monkeypatch, tmp_path, chunk) == [(R, 60.0), (V, 70.0)]
-    assert _agrega(monkeypatch, tmp_path, [_linha(R, 65.0)], chunk) == [(R, 60.0), (V, 70.0)]
+    assert _agrega(monkeypatch, tmp_path, [_linha(R, 65.0)], chunk) == [(R, 60.0), (R, 65.0), (V, 70.0)]
 
 
 def test_aggregate_sem_status_ao_lado_da_verified_sai_a_conferir(monkeypatch, tmp_path):
@@ -68,9 +69,9 @@ def test_aggregate_ordem_dos_chunks_nao_apaga_oferta_a_conferir(monkeypatch, tmp
     assert got == [(R, 60.0), (V, 70.0)]
 
 
-@pytest.mark.parametrize("a,b", [(V, V), (R, R), ("", R)])
-def test_aggregate_sem_verified_melhor_mantem_o_primeiro(monkeypatch, tmp_path, a, b):
-    assert _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)]) == [(a, 60.0)]
+@pytest.mark.parametrize("a,b,sobra", [(V, V, [(R, 70.0)]), (R, R, [(R, 60.0), (R, 70.0)]), ("", R, [(R, 60.0), (R, 70.0)])])
+def test_aggregate_preco_diferente_sem_updated_nao_sai_limpo(monkeypatch, tmp_path, a, b, sobra):
+    assert _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)]) == sobra
 
 
 def test_aggregate_nao_mistura_versoes_diferentes(monkeypatch, tmp_path):

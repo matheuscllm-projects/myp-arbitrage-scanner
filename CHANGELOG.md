@@ -1,5 +1,15 @@
 # Changelog
 
+## Uma oferta, uma linha no consolidado (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam. Testes em `test_revisao_9481a35.py` (offline).
+- **Identidade da oferta:** página, produto e acabamento anunciado; status e preço ficam de fora.
+  Mesmo preço: uma linha, e vale a confirmada. Preço diferente em outro arquivo: vale a leitura
+  mais nova pela coluna "Updated". Sem data nos dois lados, empate ou data de um lado só: fica a
+  linha a conferir. No mesmo arquivo, preços diferentes são ofertas diferentes.
+- **Margem:** sem cor em oferta a conferir ou com referência só do MYP, também na aba Deals.
+- **Summary:** as linhas são lidas numa passada só.
+
 ## Identidade da oferta e uma só regra de "limpo" (2026-12-24)
 
 Margem, cortes, câmbio e NM não mudam.

@@ -102,8 +102,9 @@ def test_linha_sem_identidade_de_outra_pagina_nao_muda(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("a,b", [(R, V), ("", V), (V, R), (V, "")])
 def test_oferta_a_conferir_nao_some_entre_arquivos(monkeypatch, tmp_path, a, b):
+    """Sem "Updated" não há mais nova: fica uma linha, a que não é confirmada (parecer do 9481a35)."""
     got = _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)])
-    assert got == sorted([(a or R, 60.0), (b or R, 70.0)])
+    assert got == [(a or R, 60.0) if a != V else (b or R, 70.0)]
 
 
 # --- revisão do e15e647: identidade da oferta e uma só regra de "limpo" -----------
