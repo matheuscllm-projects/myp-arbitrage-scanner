@@ -54,7 +54,9 @@ def md_cell(s) -> str:
     """Escapa `|` e quebras de linha (célula de tabela markdown)."""
     if s is None:
         return ""
-    return str(s).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    limpo = str(s).translate(str.maketrans("[]<>`", "()‹›'")).replace("://", ": //")
+    limpo = re.sub(r"(?i)www\.", "www .", limpo).replace("@", " (at) ")   # o GitHub liga sozinho
+    return " ".join(limpo.split()).replace("|", "\\|")
 
 
 def fmt_brl(v) -> str:

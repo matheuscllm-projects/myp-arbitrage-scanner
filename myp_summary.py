@@ -151,7 +151,9 @@ def md_cell(s) -> str:
     texto livre; células numéricas/links formatados por nós não precisam."""
     if s is None:
         return ""
-    return str(s).replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    limpo = str(s).translate(str.maketrans("[]<>`", "()‹›'")).replace("://", ": //")
+    limpo = re.sub(r"(?i)www\.", "www .", limpo).replace("@", " (at) ")   # o GitHub liga sozinho
+    return " ".join(limpo.split()).replace("|", "\\|")
 
 
 def carta_versao(c: dict) -> str:
@@ -262,7 +264,7 @@ def doubt_reasons(c: dict) -> list:
             out.append("referência sem versão confirmada: o acabamento da oferta não foi conferido")
     if status == "REVIEW":
         motivo = str(c.get("Match Reason") or "").strip()
-        proprio = (SEM_ORDEM, "Foil com mais de um", "sem rótulo, mais de um")   # contados à parte
+        proprio = (SEM_ORDEM, "Foil com mais de um", "sem rótulo, mais de um", "rótulo Normal, mais")   # contados à parte
         out.append(motivo if motivo.startswith(proprio) else "versão a conferir: " + motivo)
     out += _price_reasons(c)
     if _is_rarity_mislabel(c):

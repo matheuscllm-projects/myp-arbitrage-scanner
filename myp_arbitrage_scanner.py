@@ -616,6 +616,7 @@ def classify_myp_finish(label):
 
 FOIL_DOUBT = "Foil com mais de um acabamento possível"
 NO_LABEL_DOUBT = "sem rótulo, mais de um acabamento possível"
+NORMAL_DOUBT = "rótulo Normal, mais de um acabamento possível"   # contado à parte: pode afrouxar sozinho
 
 MID_REF_NOTE = ("TCGplayer sem preço de mercado (vendas) p/ esta versão: ref = mid, "
                 "a mediana dos ANÚNCIOS — pode estar inflada")
@@ -2223,7 +2224,8 @@ class MYPScraper:
                     base = [min(c["prices"].values()) for c in cands if c is not ident and c["prices"]
                             and ident["name_norm"].startswith(c["name_norm"] + " ")]
                     if len(possiveis) > 1:
-                        tipo = FOIL_DOUBT if "foil" in kinds else NO_LABEL_DOUBT
+                        dito = bool(labels) and all(_ascii_fold(x) for x in labels)
+                        tipo = FOIL_DOUBT if "foil" in kinds else NORMAL_DOUBT if dito else NO_LABEL_DOUBT
                         status, reason = "REVIEW", (f"{tipo} ({'/'.join(sorted(possiveis))}; {how}) "
                                                     "→ ref = menor preço")
                     elif base and mapped[sub] > min(base):

@@ -10,6 +10,8 @@ Testes em `test_varredura_acabamentos_2026_12_24.py` (offline).
   até medir na amostra real.
 - **Juntar chunks:** no mesmo preço, a leitura com dúvida vence a limpa; a mesma página lida em dois
   arquivos com acabamentos diferentes vai inteira a conferir.
+- **"Normal" x sem rótulo:** contados separados, para a amostra real poder afrouxar um sem o outro.
+- **Texto do vendedor** nas tabelas markdown não vira link, HTML nem e-mail clicável.
 - **"1 vendedor" sozinho** é só aviso nos três jogos (substitui a frase sobre DBZ e One Piece abaixo).
 - **Erro conhecido:** ao juntar, datas 09:00, 09:00 e 11:00 contam como "sem ordem" e as três saem a
   conferir, embora a das 11:00 seja a mais nova.

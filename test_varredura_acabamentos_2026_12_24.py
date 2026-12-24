@@ -38,7 +38,7 @@ def test_so_sai_confirmado_o_rotulo_que_aponta_um_preco(label):
 
 
 @pytest.mark.parametrize("label,subs,motivo", [("Foil", {H, R}, "Foil com mais de um"), ("", {N, H}, "sem rótulo"),
-                                               ("", {N, UN}, "sem rótulo"), ("Normal", {N, H}, "sem rótulo")])
+                                               ("", {N, UN}, "sem rótulo"), ("Normal", {N, H}, "rótulo Normal")])
 def test_motivo_proprio_por_caso(label, subs, motivo):
     assert _quote(label, subs)["reason"].startswith(motivo)
 
@@ -66,3 +66,10 @@ def test_mesmo_preco_a_leitura_com_duvida_vence(inverte):
     from test_precos_rodada_b import R as REV, V, _linha
     pair = [_linha(V, 60.0), _linha(REV, 60.0, en_truncation_risk=True)]
     assert myp_aggregate._confirmada_vale(*pair[::-1 if inverte else 1]).match_status == REV
+
+
+@pytest.mark.parametrize("modulo", ["myp_summary", "myp_dbz_summary", "myp_op_summary"])
+def test_texto_do_vendedor_nao_vira_link_html_nem_celula(modulo):
+    falso = "Foil [oferta](http://golpe.example) <img src=x> `c` | WWW.golpe.example a@golpe.example"
+    saida = __import__(modulo).md_cell(falso).replace("\\|", "")   # "|" sai escapado
+    assert not any(x in saida for x in ("](", "://", "<", "`", "|", "@")) and "www." not in saida.lower(), saida
