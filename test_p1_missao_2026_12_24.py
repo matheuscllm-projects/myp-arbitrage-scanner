@@ -1,0 +1,106 @@
+"""P1 antigos do MYP (missão 2412): oferta em inglês sem preço e linha sem identidade no consolidado. Offline."""
+import pytest
+
+import myp_dbz_summary
+import myp_op_summary
+from margin import COL_MARGEM
+from test_precos_rodada_b import (
+    PISO, V, R, _agrega, _dbz_op, _linha, _pagina_cheia, _url, load_chunk_cards)
+from test_revisao_2026_12_22 import (
+    BASE, NM, SSP, _duas_versoes, _marketplace_container, _pages, _seller_row, _summary)
+
+PT = _seller_row("Português", NM, "130,00")
+SEM_PRECO = _seller_row("Inglês", NM, "--")
+SEM_CIFRAO = SEM_PRECO.replace("R$ --", "consulte")
+NOTA = "sem preço legível"
+
+
+def _scan(normal, pagina2):
+    sc = _duas_versoes([])
+    assert sc._prefill_tcgcsv_set(*SSP)
+    _pages(sc, {BASE: _pagina_cheia(normal, 2),
+                _url(2): f"<html><body>{_marketplace_container(pagina2)}</body></html>"})
+    card = sc.scrape_product(BASE, SSP[1])
+    return sc, ([card] if card else []) + sc._finish_deals
+
+
+@PISO
+@pytest.mark.parametrize("sem_preco", [SEM_PRECO, SEM_CIFRAO])
+def test_portugues_legivel_nao_esconde_ingles_sem_preco(normal, tem_principal, sem_preco):
+    assert "R$" not in SEM_CIFRAO
+    sc, cards = _scan(normal, PT + sem_preco)
+    assert len(cards) == 1 + tem_principal
+    for c in cards:
+        assert (c.match_status, c.en_truncation_risk) == (R, True)
+        assert NOTA in c.match_reason
+    assert any(NOTA in w for w in sc.coverage_warnings)
+
+
+@pytest.mark.parametrize("linha", [
+    _seller_row("Português", NM, "--"), _seller_row("Inglês", "SP - Pouco jogada", "--"),
+    _seller_row("Inglês", NM, "--", foil="Jumbo"), ""])
+def test_linha_que_nao_e_ingles_nm_nao_suja(linha):
+    sc, cards = _scan("55,00", PT + linha)
+    assert cards and all(c.match_status == V and not c.en_truncation_risk for c in cards)
+    assert not any(NOTA in w for w in sc.coverage_warnings)
+
+
+def _pagina_unica(*linhas):
+    sc = _duas_versoes([])
+    assert sc._prefill_tcgcsv_set(*SSP)
+    _pages(sc, {BASE: ('<html><body><h1>Gengar (010/191)</h1><span class="estat-tcg">R$ 50,00</span>'
+                       f'{_marketplace_container("".join(linhas))}</body></html>')})
+    return sc, sc.scrape_product(BASE, SSP[1])
+
+
+def test_na_pagina_1_sai_a_conferir_e_fora_dos_limpos(tmp_path):
+    from myp_arbitrage_scanner import generate_xlsx
+    sc, card = _pagina_unica(_seller_row("Inglês", NM, "70,00", foil="Reverse"),
+                             _seller_row("Inglês", NM, "75,00", foil="Reverse"), PT, SEM_PRECO)
+    assert card.match_status == R
+    xlsx = tmp_path / "x.xlsx"
+    generate_xlsx([card], str(xlsx), 0.30)
+    md = _summary(xlsx, tmp_path)
+    assert "Nenhum deal limpo" in md and NOTA in md
+
+
+def test_so_ingles_sem_preco_avisa():
+    sc, card = _pagina_unica(PT, SEM_PRECO)
+    assert card is None
+    assert any(NOTA in w for w in sc.coverage_warnings)
+
+
+@pytest.mark.parametrize("scanner,summary", [("dbz", myp_dbz_summary), ("op", myp_op_summary)])
+def test_dbz_e_op_marcam_revisar(monkeypatch, scanner, summary):
+    pt = _seller_row("Português", NM, "230,00")
+    html = f"<html><body>{_marketplace_container(pt + SEM_PRECO)}</body></html>"
+    card = _dbz_op(monkeypatch, scanner, html)
+    assert card.en_truncation_risk and card.en_unread
+    assert any(NOTA in f for f in summary.row_flags({"⚠️ EN Trunc": "⚠️ SEM PREÇO"}))
+    assert summary.row_flags({"⚠️ EN Trunc": "⚠️ MAYBE"}) == []
+
+
+# --- consolidado ------------------------------------------------------------------
+def _sem_id(preco=60.0, **kw):
+    return _linha("", preco, tcg_product_id=None, tcg_finish="", tcg_product_name="",
+                  match_reason="", **kw)
+
+
+@pytest.mark.parametrize("chunks", [
+    [[_sem_id()], [_linha(V, 70.0)]], [[_linha(V, 70.0)], [_sem_id()]], [[_sem_id(), _linha(V, 70.0)]]])
+def test_linha_sem_identidade_ao_lado_da_confirmada_vai_a_conferir(monkeypatch, tmp_path, chunks):
+    assert _agrega(monkeypatch, tmp_path, *chunks) == [(R, 60.0), (V, 70.0)]
+    rows = {c.match_status: c for c in load_chunk_cards(tmp_path / "full.xlsx")}
+    assert "não confirmada" in rows[R].match_reason
+    assert not rows[R].tcg_product_id and not rows[R].tcg_finish   # não herda o produto da outra
+
+
+def test_linha_sem_identidade_de_outra_pagina_nao_muda(monkeypatch, tmp_path):
+    got = _agrega(monkeypatch, tmp_path, [_sem_id(product_url="https://x/2")], [_linha(V, 70.0)])
+    assert got == [("", 60.0), (V, 70.0)]
+
+
+@pytest.mark.parametrize("a,b", [(R, V), ("", V), (V, R), (V, "")])
+def test_oferta_a_conferir_nao_some_entre_arquivos(monkeypatch, tmp_path, a, b):
+    got = _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)])
+    assert got == sorted([(a or R, 60.0), (b or R, 70.0)])

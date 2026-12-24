@@ -238,13 +238,21 @@ def main() -> int:
                    f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
             rows.setdefault(key, {}).setdefault(c.match_status == "VERIFIED", c)
         for key, found in rows.items():
-            if key not in best or (True in found and True not in best[key]):
+            if key not in best:
                 best[key] = found
-            elif True in found and False in found:   # a ordem dos chunks não conta
+            elif True in found and True not in best[key]:
+                best[key] = {**best[key], **found}   # a a conferir antiga fica
+            elif False in found:   # a ordem dos chunks não conta
                 best[key].setdefault(False, found[False])
+
+    def page(c):
+        return c.product_url or f"{c.name}|{c.edition}"
+
+    confirmed = {page(found[True]) for found in best.values() if True in found}
     for found in best.values():
-        # sem status ao lado da confirmada: não pode sair como negócio limpo
-        if len(found) == 2 and not found[False].match_status:
+        # sem status (com ou sem identidade TCG) na página que tem a confirmada:
+        # não pode sair como negócio limpo
+        if False in found and not found[False].match_status and page(found[False]) in confirmed:
             found[False].match_status = "REVIEW"
             found[False].match_reason = ("versão não confirmada: outra oferta da mesma "
                                          "carta tem a versão confirmada")

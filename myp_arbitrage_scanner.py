@@ -148,6 +148,9 @@ def threshold_label(threshold: float) -> str:
     return f"{round(threshold * 100, 4):g}%"
 
 
+UNREAD_NOTE = "oferta em inglês sem preço legível: pode ser mais barata, confira"
+
+
 def marketplace_hides_en(tables: list, lowest_en: Optional[float],
                          max_buy: float) -> bool:
     """A página 1 pode esconder uma oferta EN-NM que interessa (págs 2+)?
@@ -1042,6 +1045,7 @@ class CardData:
     margin_brl: Optional[float] = None
     en_nm_sellers: int = 0                      # qtd vendedores EN NM
     en_truncation_risk: bool = False            # 2026-05-12: alguma seller table está no cap (15/20) sem EN visível → EN possivelmente escondido
+    en_unread: bool = False   # havia oferta EN-NM sem preço legível na página
     # v5.8.3 (2026-05-18): único seller EN visível → risco de mislabeling de idioma
     # (caso Flareon VMAX 018/203 Prize Pack: 1 seller gvrgyn lista como EN mas
     # carta não tem print EN nessa edição). Sinaliza pra Validate Manually.
@@ -1580,7 +1584,8 @@ class MYPScraper:
         the max visible price (any language) for the truncation heuristic, and
         skips Jumbo rows. Returns a dict:
             {"rows", "en", "max_price", "en_prices": [...],
-             "en_offers": [(preço, rótulo de acabamento | None), ...], "jumbo"}
+             "en_offers": [(preço, rótulo de acabamento | None), ...], "jumbo",
+             "en_unread": ofertas EN-NM sem preço legível}
         v5.20: `en_offers` guarda o acabamento declarado de cada oferta EN-NM
         (célula `td.estoque-lista-nomeenfoil`; None = célula ausente) — o match
         tcgcsv escolhe o subtype TCGplayer por ele.
@@ -1593,11 +1598,13 @@ class MYPScraper:
         table_en_prices: list[float] = []
         table_en_offers: list[tuple] = []   # v5.20: (preço, acabamento)
         jumbo_count = 0
+        unread = 0
         for row in table.find_all("tr"):
             row_text = row.get_text()
-            if "R$" not in row_text:
-                continue
-            rows_in_table += 1
+            if "R$" in row_text:
+                rows_in_table += 1
+            elif row.select_one("td.estoque-lista-qualidadenome") is None:
+                continue   # sem preço e sem célula de qualidade: não é oferta
 
             # Extrai preço (qualquer idioma) pra rastrear max visível.
             # 2026-05-12 v5.3: row pode ter strikethrough promo
@@ -1703,6 +1710,8 @@ class MYPScraper:
                 table_en_offers.append(
                     (row_price, foil_txt if foil_el is not None else None))
                 en_in_table += 1
+            else:
+                unread += 1
 
         return {
             "rows": rows_in_table,
@@ -1711,6 +1720,7 @@ class MYPScraper:
             "en_prices": table_en_prices,
             "en_offers": table_en_offers,
             "jumbo": jumbo_count,
+            "en_unread": unread,
         }
 
     # ── Step 3 helper: detect marketplace pagination on a product page ───
@@ -2340,6 +2350,7 @@ class MYPScraper:
         en_offers = []   # v5.20: (preço, acabamento MYP) de cada oferta EN-NM
         en_sellers = 0
         jumbo_rows_seen = 0  # v5.8.3: rows com foil="Jumbo" (caso M-Rayquaza-EX XY 7)
+        unread = 0   # ofertas EN-NM sem preço legível
 
         seller_tables = soup.select("table.table-striped.table-bordered")
         if not seller_tables:
@@ -2360,6 +2371,7 @@ class MYPScraper:
             en_offers.extend(st["en_offers"])
             en_sellers += st["en"]
             jumbo_rows_seen += st["jumbo"]
+            unread += st["en_unread"]
 
         # Heurística de truncamento refinada (v5.3+): só dispara quando há
         # evidência de que listings escondidos PODEM ser mais baratos que o EN
@@ -2449,6 +2461,7 @@ class MYPScraper:
                 # recontar lojistas (que apareceriam de novo no reload completo).
                 mkt = page_soup.select_one("#lista-anuncio-demais-vendedores")
                 pst = self._parse_seller_table(mkt) if mkt is not None else None
+                unread += pst["en_unread"] if pst else 0
                 if pst is None or not pst["max_price"]:
                     # A página 1 anunciou esta página, mas ela veio sem o bloco
                     # de vendedores ou sem nenhum preço legível: não foi lida.
@@ -2487,6 +2500,10 @@ class MYPScraper:
                     f"não lidas, EN-NM pode seguir truncado."
                 )
 
+        if unread:
+            truncation_risk = True
+            self._warn_coverage(f"{UNREAD_NOTE}: {card.name or url} ({url})")
+
         # v5.8.3: log se rows Jumbo foram filtradas
         if jumbo_rows_seen > 0:
             self._stats["jumbo_rows_filtered"] += jumbo_rows_seen
@@ -2509,6 +2526,7 @@ class MYPScraper:
         card.condition = "NM"
         # antes do piso: as linhas de outro acabamento herdam este aviso
         card.en_truncation_risk = truncation_risk
+        card.en_unread = bool(unread)
         if lowest_en < self.min_price:
             self._stats["skipped_low_price"] += 1
             # a oferta mais barata está abaixo do piso, mas a carta pode ter
@@ -2619,6 +2637,10 @@ class MYPScraper:
                 card.tcg_source = "myp_estat"
                 self._stats["tcg_from_myp_fallback"] += 1
                 self._attribute_fallback(card.name, edition_name)
+
+        if card.en_unread:   # depois da cotação, que grava o status
+            card.match_status = "REVIEW"
+            card.match_reason = "; ".join(filter(None, (card.match_reason, UNREAD_NOTE)))
 
         # v5.11.3 (A2): skip final — descarta só se NÃO há preço TCG nenhum
         # (nem `.estat-tcg` declarado nem real do pokemontcg.io). Antes o skip
@@ -2769,8 +2791,9 @@ class MYPScraper:
                     num and int(num.group(1)) > int(num.group(2)) and rarity == "Comum"),
                 myp_finish=finish_label_display(label), tcg_finish=q["finish"],
                 tcg_product_id=q["product_id"], tcg_product_name=q["product_name"],
-                match_status="VERIFIED",
-                match_reason=f"{q['reason']}; {OTHER_FINISH_NOTE}",
+                match_status="REVIEW" if card.en_unread else "VERIFIED",
+                match_reason="; ".join(filter(None, (q['reason'], OTHER_FINISH_NOTE,
+                                                     UNREAD_NOTE if card.en_unread else ""))),
                 **price_signals(price, ref, q["usd"], q["low"])))
             self._stats["price_junk_flags"] += out[-1].flag_lixo
             self._stats["ref_volatile_flags"] += out[-1].flag_ref_volatil

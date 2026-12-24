@@ -136,6 +136,8 @@ def row_flags(c: dict) -> list[str]:
             flags.append("ref volátil")
     if c.get("⚠️ 1 Seller"):
         flags.append("1 seller EN (possível mislabel de idioma)")
+    if c.get("⚠️ EN Trunc") == "⚠️ SEM PREÇO":
+        flags.append("oferta em inglês sem preço legível: pode ser mais barata, confira")
     return flags
 
 

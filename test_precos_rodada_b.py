@@ -36,9 +36,9 @@ def _agrega(monkeypatch, tmp_path, *chunks):
 
 
 @pytest.mark.parametrize("outro", [R, ""])
-def test_aggregate_prefere_verified_que_veio_depois(monkeypatch, tmp_path, outro):
+def test_aggregate_verified_que_veio_depois_nao_apaga_a_outra(monkeypatch, tmp_path, outro):
     got = _agrega(monkeypatch, tmp_path, [_linha(outro, 60.0)], [_linha(V, 70.0)])
-    assert got == [(V, 70.0)]
+    assert got == [(R, 60.0), (V, 70.0)]
 
 
 def test_aggregate_nao_perde_verified_do_mesmo_chunk(monkeypatch, tmp_path):
@@ -68,7 +68,7 @@ def test_aggregate_ordem_dos_chunks_nao_apaga_oferta_a_conferir(monkeypatch, tmp
     assert got == [(R, 60.0), (V, 70.0)]
 
 
-@pytest.mark.parametrize("a,b", [(V, R), (V, V), (R, R), ("", R)])
+@pytest.mark.parametrize("a,b", [(V, V), (R, R), ("", R)])
 def test_aggregate_sem_verified_melhor_mantem_o_primeiro(monkeypatch, tmp_path, a, b):
     assert _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)]) == [(a, 60.0)]
 
@@ -105,7 +105,9 @@ def _reverse(normal, ultima_pagina, lidas, ruins=None):
                           **{_url(n): html for n, html in (ruins or {}).items()}})
     card = sc.scrape_product(BASE, SSP[1])
     rev, = [c for c in sc._finish_deals if c.tcg_finish == "Reverse Holofoil"]
-    assert (rev.myp_lowest_en_nm, rev.tcg_player_price, rev.match_status) == (100.0, 300.0, V)
+    # EN-NM com "R$ --" na página: a linha sai a conferir
+    esperado = R if SEM_PRECO in (ruins or {}).values() else V
+    assert (rev.myp_lowest_en_nm, rev.tcg_player_price, rev.match_status) == (100.0, 300.0, esperado)
     return sc, card, rev, fetched
 
 

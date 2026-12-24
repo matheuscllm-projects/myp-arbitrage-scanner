@@ -95,6 +95,7 @@ from myp_arbitrage_scanner import (
     MYPScraper,
     PageFailed,
     ScanInterrupted,
+    UNREAD_NOTE,
     checkpoint_age_hours,
     checkpoint_stale,
     JUNK_RATIO,
@@ -624,6 +625,7 @@ class DbzCardData:
     myp_lowest_en_nm: Optional[float] = None
     en_nm_sellers: int = 0
     en_truncation_risk: bool = False
+    en_unread: bool = False   # oferta EN-NM sem preço legível → REVISAR
     single_en_seller_risk: bool = False
     tcg_usd: Optional[float] = None       # market TCGplayer (USD)
     tcg_low_usd: Optional[float] = None   # menor anúncio atual (USD)
@@ -850,6 +852,7 @@ class MYPDbzScraper(MYPScraper):
         # ── sellers EN NM (parser herdado) + gate de truncation/paginação ──
         en_prices: list[float] = []
         en_sellers = 0
+        unread = 0   # ofertas EN-NM sem preço legível
         per_table = []
         seller_tables = soup.select("table.table-striped.table-bordered") or [soup]
         for table in seller_tables:
@@ -857,6 +860,7 @@ class MYPDbzScraper(MYPScraper):
             per_table.append(st)
             en_prices.extend(st["en_prices"])
             en_sellers += st["en"]
+            unread += st["en_unread"]
             if st["jumbo"]:
                 self._stats["jumbo_rows_filtered"] += st["jumbo"]
 
@@ -890,6 +894,7 @@ class MYPDbzScraper(MYPScraper):
                     break
                 mkt = page_soup.select_one("#lista-anuncio-demais-vendedores")
                 pst = self._parse_seller_table(mkt) if mkt is not None else None
+                unread += pst["en_unread"] if pst else 0
                 if pst is None or not pst["max_price"]:
                     # página anunciada sem oferta legível = não lida (até a última)
                     truncation_risk = True
@@ -908,6 +913,10 @@ class MYPDbzScraper(MYPScraper):
                     break   # preço crescente: nenhum EN adiante dá deal
             if max_seller_page > MAX_SELLER_PAGES:
                 truncation_risk = True
+
+        if unread:
+            truncation_risk = True
+            self._warn_coverage(f"{UNREAD_NOTE}: {display or url} ({url})")
 
         if not en_prices:
             self._stats["skipped_no_en_sellers"] += 1
@@ -945,7 +954,7 @@ class MYPDbzScraper(MYPScraper):
             code_norm=code_norm or "", edition=edition["title"],
             section=edition["section"], product_url=url,
             myp_lowest_en_nm=lowest_en, en_nm_sellers=en_sellers,
-            en_truncation_risk=truncation_risk,
+            en_truncation_risk=truncation_risk, en_unread=bool(unread),
             single_en_seller_risk=en_sellers < self.min_en_sellers,
             tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
             tcg_product_name=entry["name"], tcg_url=entry["url"],
@@ -1240,7 +1249,7 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
             c.myp_lowest_en_nm, c.tcg_usd, c.tcg_low_usd, c.tcg_brl,
             c.tcg_source, c.subtype, c.margin_pct, c.margin_brl,
             c.en_nm_sellers,
-            "⚠️ MAYBE" if c.en_truncation_risk else "",
+            "⚠️ SEM PREÇO" if c.en_unread else "⚠️ MAYBE" if c.en_truncation_risk else "",
             "⚠️ 1 SELLER" if c.single_en_seller_risk else "",
             "⚠️ LIXO?" if c.flag_lixo else "",
             "⚠️ VOLÁTIL" if c.flag_ref_volatil else "",
