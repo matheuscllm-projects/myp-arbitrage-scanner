@@ -1,5 +1,15 @@
 # Changelog
 
+## Oferta em inglês sem preço e linha sem identidade (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam. Testes em `test_p1_missao_2026_12_24.py` (offline).
+- **Oferta em inglês NM sem preço legível** (Pokémon, DBZ e One Piece): um preço em outro
+  idioma na mesma página a escondia. Agora a linha sai a conferir (REVIEW no Pokémon,
+  `⚠️ SEM PREÇO` em DBZ e One Piece) e o aviso de coleta diz qual carta.
+- **Juntar chunks:** linha sem status, mesmo sem produto TCG, vira REVIEW quando a mesma
+  página tem a confirmada. A oferta a conferir não some mais quando a confirmada vem no
+  arquivo seguinte.
+
 ## Versão confirmada e lista cortada (2026-12-23)
 
 Dois erros de preço no Pokémon. Margem, cortes, câmbio e NM não mudam. Testes em
