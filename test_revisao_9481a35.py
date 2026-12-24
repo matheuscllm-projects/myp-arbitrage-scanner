@@ -18,16 +18,15 @@ def _l(status, preco=60.0, lido="", **kw):
     [[_l(R)], [_l(V)]], [[_l(V)], [_l(R)]], [[_l("")], [_l(V)]], [[_l(R), _l(V)]],
     [[_l(V, lido=DEPOIS)], [_l(R, lido=ANTES)]]])
 def test_mesma_oferta_e_mesmo_preco_sai_uma_e_a_duvida_vence(monkeypatch, tmp_path, chunks):
-    # 24/12: a leitura com dúvida vence a limpa; com data nas duas, vale a mais nova
-    esperado = V if chunks[0][0].last_updated else R
-    assert _agrega(monkeypatch, tmp_path, *chunks) == [(esperado, 60.0)]
+    # 24/12 (r7): a dúvida vence sempre, também com data nas duas
+    assert _agrega(monkeypatch, tmp_path, *chunks) == [(R, 60.0)]
 
 
 @pytest.mark.parametrize("velha,nova", [(V, R), (R, V), (V, V), (R, R)])
 @pytest.mark.parametrize("nova_primeiro", [False, True])
-def test_preco_diferente_vale_a_leitura_mais_nova(monkeypatch, tmp_path, velha, nova, nova_primeiro):
+def test_preco_diferente_vale_o_preco_mais_novo_e_a_duvida_vence(monkeypatch, tmp_path, velha, nova, nova_primeiro):
     chunks = [[_l(velha, 60.0, ANTES)], [_l(nova, 70.0, DEPOIS)]]
-    assert _agrega(monkeypatch, tmp_path, *(chunks[::-1] if nova_primeiro else chunks)) == [(nova, 70.0)]
+    assert _agrega(monkeypatch, tmp_path, *(chunks[::-1] if nova_primeiro else chunks)) == [(R if R in (velha, nova) else V, 70.0)]
 
 
 @pytest.mark.parametrize("a_lido,b_lido", [("", ""), (ANTES, ANTES), (ANTES, ""), ("", DEPOIS), ("ontem", DEPOIS)])

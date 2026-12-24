@@ -131,13 +131,12 @@ from myp_dbz_scanner import (
     _tcgcsv_json,
     normalize_code,
     parse_threshold,
-    finish_ambiguous,
-    pick_subtype,
     ref_volatile,
     split_edition_title,
     split_myp_title,
 )
 
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, margem_passa, margem_venda, roi
 
 OP_VERSION = "v1.0"
@@ -152,7 +151,7 @@ TCGCSV_OP_BASE = "https://tcgcsv.com/tcgplayer"
 MARGIN_THRESHOLD_OP = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_OP = 50.0      # piso canônico de singles da frota
 
-OP_CHECKPOINT_VERSION = 2  # v2: margem sobre a VENDA (checkpoint v1 tinha margem sobre a compra)
+OP_CHECKPOINT_VERSION = 3  # 3: regra única de acabamento/versão (finish_rule)
 
 # Campo "Código" da página de produto One Piece (sonda 2026-08-09):
 #   "one_op17_op17-001"    (edição + código da carta)
@@ -441,6 +440,7 @@ def build_op_index(session, cache_dir: Optional[Path],
                 "rarity": ext.get("Rarity") or "",
                 "url": p.get("url", ""),
                 "prices": {},
+                "subs": set(),   # TODOS os acabamentos, com ou sem preço no dia
                 "lows": {},
                 "cat": cat,
                 "group_id": gid,
@@ -456,6 +456,7 @@ def build_op_index(session, cache_dir: Optional[Path],
             if entry is None:
                 continue
             sub = r.get("subTypeName") or "?"
+            entry["subs"].add(sub)
             if r.get("marketPrice") is not None:
                 entry["prices"][sub] = float(r["marketPrice"])
             if r.get("lowPrice") is not None:
@@ -692,13 +693,13 @@ class MYPOpScraper(MYPScraper):
         # cost-gate da paginação (só pagina quem ainda pode virar deal).
         entry, join_label = find_reference_op(code_norm, en_name,
                                               self.op_index, group_id=group_id)
-        ref_chosen = None
-        if entry is not None:
-            prefer_foil = "foil" in _norm_name(display)
-            ref_chosen = pick_subtype(entry["prices"], prefer_foil=prefer_foil)
+        # teto para decidir se pagina; a referência sai depois, com o rótulo da oferta mais barata
+        top_usd = max((entry["prices"] if entry is not None else {}).values(), default=0.0)
 
         # ── sellers EN NM (parser herdado) + gate de truncation/paginação ──
         en_prices: list[float] = []
+        en_offers: list[tuple] = []   # (preço, rótulo de acabamento do vendedor)
+        self.extra_rows = []          # ofertas de outro rótulo da mesma página
         en_sellers = 0
         unread = 0   # ofertas EN-NM sem preço legível
         per_table = []
@@ -707,6 +708,7 @@ class MYPOpScraper(MYPScraper):
             st = self._parse_seller_table(table)
             per_table.append(st)
             en_prices.extend(st["en_prices"])
+            en_offers.extend(st["en_offers"])
             en_sellers += st["en"]
             unread += st["en_unread"]
             if st["jumbo"]:
@@ -715,18 +717,17 @@ class MYPOpScraper(MYPScraper):
         max_seller_page = self._max_seller_page(soup)
         # sem nenhum EN na página 1 também pagina, se ainda couber deal (ver
         # marketplace_hides_en) — antes a carta sumia como "sem vendedor EN".
-        max_buy = (ref_chosen[1] * fx_usd_brl * (1 - self.margin_threshold)
-                   if ref_chosen else 0.0)
+        max_buy = top_usd * fx_usd_brl * (1 - self.margin_threshold)
         gate = marketplace_hides_en(
             per_table, min(en_prices) if en_prices else None,
             max_buy if max_buy >= self.min_price else 0.0)
 
         truncation_risk = False
         too_expensive = False   # parou porque nenhum EN adiante daria deal
-        can_be_deal = bool(ref_chosen and ref_chosen[1] * fx_usd_brl >= self.min_price)
+        can_be_deal = top_usd * fx_usd_brl >= self.min_price
         if gate and max_seller_page >= 2 and not can_be_deal:
             self._stats["pagination_skipped_low_tcg"] += 1
-            if ref_chosen is None:
+            if not top_usd:
                 truncation_risk = True
         elif gate and max_seller_page >= 2:
             pages = min(max_seller_page, MAX_SELLER_PAGES)
@@ -750,6 +751,7 @@ class MYPOpScraper(MYPScraper):
                         break
                     continue   # bloco sem preço: as páginas seguintes ainda valem
                 en_prices.extend(pst["en_prices"])
+                en_offers.extend(pst["en_offers"])
                 en_sellers += pst["en"]
                 if pst["jumbo"]:
                     self._stats["jumbo_rows_filtered"] += pst["jumbo"]
@@ -770,16 +772,29 @@ class MYPOpScraper(MYPScraper):
                 self._warn_coverage(f"vendedores não lidos até o fim, pode haver oferta "
                                     f"em inglês: {display or url} ({url})")
             return None
-        lowest_en = min(en_prices)
-        if lowest_en < self.min_price:
+        # uma linha por rótulo, com a oferta mais barata dele; o piso vale por linha
+        cheapest: dict = {}
+        for price, label in en_offers:
+            cheapest[label] = min(price, cheapest.get(label, price))
+        offers = sorted(((p, lab) for lab, p in cheapest.items() if p >= self.min_price),
+                        key=lambda o: (o[0], str(o[1])))
+        if not offers:
             self._stats["skipped_low_price"] += 1
             return None
+        lowest_en = offers[0][0]
 
         if truncation_risk:
             self._stats["en_truncation_risks"] += 1
 
+        def quote(label):
+            if entry is None:
+                return "", []
+            return finish_rule.check_entry([label], display, entry, (self.op_index,))
+
+        subtype, doubts = quote(offers[0][1])
+
         # ── sem referência → linha honesta na aba própria ──
-        if entry is None or ref_chosen is None:
+        if not subtype:
             if not code_norm and "sem código" in join_label:
                 self._stats["op_sem_codigo"] += 1
             motivo = (join_label if entry is None
@@ -792,35 +807,44 @@ class MYPOpScraper(MYPScraper):
                 en_nm_sellers=en_sellers, motivo=motivo,
             )
 
-        subtype, tcg_usd = ref_chosen
-        tcg_low = (entry.get("lows") or {}).get(subtype)
-        tcg_brl = tcg_usd * fx_usd_brl
-        card = OpCardData(
-            name=display, en_name=en_name, code=code_raw or "",
-            code_norm=code_norm or "", edition=edition["title"],
-            section=edition["section"], product_url=url,
-            myp_lowest_en_nm=lowest_en, en_nm_sellers=en_sellers,
-            en_truncation_risk=truncation_risk, en_unread=bool(unread),
-            single_en_seller_risk=en_sellers < self.min_en_sellers,
-            tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
-            finish_doubt=finish_ambiguous(entry["prices"], display),
-            tcg_product_name=entry["name"], tcg_url=entry["url"],
-            rarity=entry["rarity"], subtype=subtype, join_via=join_label,
-            margin_brl=tcg_brl - lowest_en,
-            margin_pct=margem_venda(tcg_brl, lowest_en),
-            roi_pct=roi(tcg_brl, lowest_en),
-            flag_lixo=lowest_en < JUNK_RATIO * tcg_brl,
-            flag_ref_volatil=ref_volatile(tcg_usd, tcg_low),
-            last_updated=datetime.now().strftime("%Y-%m-%d %H:%M"),
-        )
-        self._stats["op_ref_ok"] += 1
-        if card.flag_lixo:
-            self._stats["op_flag_lixo"] += 1
-        if card.flag_ref_volatil:
-            self._stats["op_flag_ref_volatil"] += 1
-        if card.single_en_seller_risk:
-            self._stats["single_en_seller_risks"] += 1
-        return card
+        rows, seen = [], set()
+        for price, label in offers:
+            subtype, doubts = quote(label)
+            key = ("duvida", label) if doubts else subtype
+            if key in seen:
+                continue   # a mesma versão limpa já saiu numa oferta mais barata
+            seen.add(key)
+            tcg_usd = entry["prices"][subtype]
+            tcg_low = (entry.get("lows") or {}).get(subtype)
+            tcg_brl = tcg_usd * fx_usd_brl
+            card = OpCardData(
+                name=display, en_name=en_name, code=code_raw or "",
+                code_norm=code_norm or "", edition=edition["title"],
+                section=edition["section"], product_url=url,
+                myp_lowest_en_nm=price, en_nm_sellers=en_sellers,
+                en_truncation_risk=truncation_risk, en_unread=bool(unread),
+                single_en_seller_risk=en_sellers < self.min_en_sellers,
+                tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
+                finish_doubt="; ".join(doubts),
+                tcg_product_name=entry["name"], tcg_url=entry["url"],
+                rarity=entry["rarity"], subtype=subtype, join_via=join_label,
+                margin_brl=tcg_brl - price,
+                margin_pct=margem_venda(tcg_brl, price),
+                roi_pct=roi(tcg_brl, price),
+                flag_lixo=price < JUNK_RATIO * tcg_brl,
+                flag_ref_volatil=ref_volatile(tcg_usd, tcg_low),
+                last_updated=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            )
+            self._stats["op_ref_ok"] += 1
+            if card.flag_lixo:
+                self._stats["op_flag_lixo"] += 1
+            if card.flag_ref_volatil:
+                self._stats["op_flag_ref_volatil"] += 1
+            if card.single_en_seller_risk:
+                self._stats["single_en_seller_risks"] += 1
+            rows.append(card)
+        self.extra_rows = rows[1:]
+        return rows[0]
 
     # ── checkpoint/resume (espelho do v5.11.4 do Pokémon) ──
     def _save_op_checkpoint(self, path: str, done: set) -> None:
@@ -986,6 +1010,7 @@ class MYPOpScraper(MYPScraper):
                     self.semref.append(result)
                     continue
                 self.op_cards.append(result)
+                self.op_cards.extend(self.extra_rows)
                 if margem_passa(result.margin_pct, self.margin_threshold) and not card_doubts(result):
                     log.info(f"  🔥 DEAL: {result.name} | "
                              f"MYP R${result.myp_lowest_en_nm:,.2f} | "
@@ -1037,7 +1062,7 @@ OP_HEADERS = [
     "TCG Source", "Subtipo", COL_MARGEM, "Diff (R$)", "NM Sellers",
     "⚠️ EN Trunc", "⚠️ 1 Seller", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
     "Join", "URL", "Updated", "TCG URL", COL_ROI,
-    "A conferir", "Régua",
+    "A conferir", "Régua", finish_rule.RULE_COLUMN,
 ]
 OP_SEMREF_HEADERS = [
     "Card Name", "EN Name", "Código", "Edition", "Seção",
@@ -1106,6 +1131,7 @@ def generate_op_xlsx(cards: list[OpCardData], semref: list[OpSemRefRow],
         vals.append("; ".join(motivos))
         vals.append("" if motivos or c.margin_pct is None or margem_passa(c.margin_pct, threshold)
                     else f"margem abaixo do corte de {threshold:.0%}")
+        vals.append(finish_rule.RULE)
         for col, v in enumerate(vals, 1):
             cell = ws.cell(row=row, column=col, value=v)
             cell.font = normal

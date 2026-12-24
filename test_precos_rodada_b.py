@@ -106,9 +106,8 @@ def _reverse(normal, ultima_pagina, lidas, ruins=None):
                           **{_url(n): html for n, html in (ruins or {}).items()}})
     card = sc.scrape_product(BASE, SSP[1])
     rev, = [c for c in sc._finish_deals if c.tcg_finish == "Reverse Holofoil"]
-    # EN-NM com "R$ --" na página: a linha sai a conferir
-    esperado = R if SEM_PRECO in (ruins or {}).values() else V
-    assert (rev.myp_lowest_en_nm, rev.tcg_player_price, rev.match_status) == (100.0, 300.0, esperado)
+    # o Reverse é mais caro que a Normal do mesmo produto: sempre a conferir (r7)
+    assert (rev.myp_lowest_en_nm, rev.tcg_player_price, rev.match_status) == (100.0, 300.0, R)
     return sc, card, rev, fetched
 
 

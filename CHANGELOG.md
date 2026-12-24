@@ -1,5 +1,23 @@
 # Changelog
 
+## Uma regra só de acabamento e versão nos três jogos (2026-12-24)
+
+Testes em `test_r7_2026_12_24.py` (offline). A decisão limpa/a conferir mora em `finish_rule.py`,
+usada por Pokémon, Dragon Ball e One Piece.
+- **Corrige a entrada abaixo:** "acabamento sem preço no dia conta" valia só no Pokémon; o índice do
+  DBZ e do One Piece descartava o subtipo sem preço. Agora guarda todos.
+- **Rótulo do vendedor** só confirma se for exatamente um dos conhecidos, e passa a ser lido também no
+  DBZ e no One Piece. Termo de versão no rótulo ou no título sem produto próprio vai a conferir.
+- **Piso:** referência acima do acabamento mais barato do próprio produto (ou da versão comparada) vai
+  a conferir nos três jogos; no Reverse, com o motivo "Reverse mais cara: conferir à mão".
+- **Nenhuma oferta some:** DBZ e One Piece passam a gravar uma linha por rótulo da página (piso de R$50
+  por linha; "1 vendedor" segue contando a página). No Pokémon, a oferta de outro acabamento abaixo do
+  corte ou a conferir também vira linha.
+- **Leituras:** a dúvida vence sempre, também com data. Entre leituras limpas vale o preço mais novo.
+  Limite: para limpar uma dúvida, releia a oferta numa pasta nova.
+- **Planilha gravada antes** (sem a coluna "Regra de versão") é recusada: refaça o scan. O arquivo
+  não é apagado. Checkpoints antigos também não são retomados.
+
 ## Acabamento possível em dobro e leituras divergentes (2026-12-24)
 
 Testes em `test_varredura_acabamentos_2026_12_24.py` (offline).

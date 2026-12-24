@@ -316,7 +316,8 @@ def test_outro_acabamento_nao_inventa_deal(monkeypatch):
     # Reverse caro; rótulo não verificável; e mesma versão com rótulo diferente.
     sc = _duas_versoes([("15,00", ""), ("280,00", "Reverse"), ("60,00", "Altered Art"),
                         ("52,00", "Normal")])
-    assert sc.scan() == []
+    cards = sc.scan()   # as ofertas aparecem (r7), nenhuma como deal
+    assert cards and not [c for c in cards if c.match_status == "VERIFIED" and m.margem_passa(c.margin_pct, 0.30)]
 
 
 # ── 2ª passada: checkpoint parado, página quebrada, cortes da entrega ────
@@ -467,7 +468,9 @@ def test_pagina_lida_na_retomada_perde_a_ressalva():
 def test_empate_de_preco_nao_esconde_o_acabamento_caro(monkeypatch, ordem):
     monkeypatch.setattr(m, "fetch_usd_brl", lambda s: 5.0)
     sc = _duas_versoes([("60,00", ordem[0]), ("60,00", ordem[1])])
-    assert sorted(c.tcg_finish for c in sc.scan()) == ["Normal", "Reverse Holofoil"]
+    cards = sc.scan()   # o Reverse é mais caro (r7): fica na linha a conferir, com os dois rótulos
+    assert [c.tcg_finish for c in cards if c.match_status == "VERIFIED"] == ["Normal"]
+    assert any(set(c.myp_finish.split("/")) == {"Normal", "Reverse"} for c in cards if c.match_status == "REVIEW")
 
 
 def test_rotulo_nao_verificavel_barato_nao_esconde_a_versao_verificada(monkeypatch):

@@ -37,7 +37,6 @@ from myp_dbz_scanner import (
     normalize_code,
     parse_myp_product_code,
     parse_threshold,
-    pick_subtype,
     ref_volatile,
     resolve_edition_group,
     split_edition_title,
@@ -254,16 +253,6 @@ def test_parse_threshold_percent_inteiro():
     assert parse_threshold(30) == 0.30      # convenção MYP
     assert parse_threshold(45) == 0.45
     assert parse_threshold(0.3) == 0.3      # fração aceita com warning
-
-
-def test_pick_subtype_conservador():
-    # menor market entre subtipos (nunca superestima a margem)
-    assert pick_subtype({"Normal": 2.0, "Foil": 10.0}) == ("Normal", 2.0)
-    assert pick_subtype({"Normal": 2.0, "Foil": 10.0}, prefer_foil=True) == \
-        ("Foil", 10.0)
-    assert pick_subtype({"Foil": 10.0}) == ("Foil", 10.0)
-    assert pick_subtype({}) is None
-    assert pick_subtype({"Normal": None}) is None   # sem market → nunca inventa
 
 
 def test_ref_volatile():

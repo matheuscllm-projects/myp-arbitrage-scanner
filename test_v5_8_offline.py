@@ -53,7 +53,7 @@ V520_MATCH_COLUMNS = [
     "Match Status", "Match Reason",
     "ROI aquisição %",   # informativo, no fim (não desloca colunas por posição)
     "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",   # sinais de oferta falsa
-    "A conferir", "Régua",
+    "A conferir", "Régua", "Regra de versão",
 ]
 
 # NOTE (v5.8.8, 2026-05-29): PT_CONDITION_MARKERS / EN_CONDITION_MARKERS foram
@@ -2604,20 +2604,17 @@ def test_normalize_card_name_real_tcgcsv_names():
 
 
 def test_classify_myp_finish_vocab():
-    """v5.20 req. 2: vocabulário da célula td.estoque-lista-nomeenfoil."""
-    from myp_arbitrage_scanner import classify_myp_finish as cf
-    subs = ["Normal", "Holofoil", "Reverse Holofoil"]
-    def ok(label):
-        kind, pred = cf(label)
-        return kind, (None if pred is None else [s for s in subs if pred(s)])
-    assert ok("") == ("padrao", ["Normal", "Holofoil"])
-    assert ok("Normal") == ("padrao", ["Normal", "Holofoil"])
-    assert ok("Foil") == ("foil", ["Holofoil", "Reverse Holofoil"])
-    assert ok("Reverse Foil") == ("foil", ["Reverse Holofoil"])
-    assert ok("Full-Art") == ("foil", ["Holofoil"])
-    assert ok("Altered Art") == ("especial", None)
-    assert ok(None) == ("ausente", None)
-    assert ok("Promo Stamp") == ("desconhecido", None)
+    """v5.20 req. 2 (r7: `finish_rule`): o rótulo exato escolhe o subtype; o resto é a conferir."""
+    import finish_rule
+    subs = {"Normal": 1.0, "Holofoil": 2.0, "Reverse Holofoil": 3.0}
+    def ref(label):
+        return finish_rule.check([label], "Pika", "Pika", set(subs), subs)
+    assert ref("Reverse Foil") == ("Reverse Holofoil", [finish_rule.REVERSE_DEARER])
+    assert ref("Full-Art") == ("Holofoil", [finish_rule.VERSION_DEARER])
+    for label in ("", "Normal", "Foil"):
+        assert "mais de um acabamento" in ref(label)[1][0], label
+    for label in ("Altered Art", "Promo Stamp", "Cosmos Holo"):
+        assert "desconhecido" in ref(label)[1][0], label
     print("  vocabulário de acabamento MYP → subtypes TCG ✓")
 
 
@@ -2640,7 +2637,8 @@ def test_quote_finish_selects_subtype():
     Normal US$0,07 × Reverse US$0,25) — antes era sempre o menor."""
     sc = _variants_scraper(SSP)
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], ["Foil"])
-    assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Reverse Holofoil", 0.25), q
+    assert (q["status"], q["finish"], q["usd"]) == ("REVIEW", "Reverse Holofoil", 0.25), q   # r7: piso
+    assert q["reason"].startswith("Reverse mais cara"), q
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], [""])
     assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Normal", 0.07), q
     # célula ausente (drift) → sem restrição → menor entre acabamentos (legado)
@@ -2678,7 +2676,7 @@ def test_quote_pattern_variants_never_pick_expensive():
     assert "3 produtos TCG com o nº 059/131" in q["reason"], q["reason"]
     q = sc._tcgcsv_quote("Klink (061/086)", BLK[1], ["Foil"])
     assert (q["status"], q["product_id"], q["finish"], q["usd"]) == \
-        ("VERIFIED", 642180, "Reverse Holofoil", 0.17), q
+        ("REVIEW", 642180, "Reverse Holofoil", 0.17), q   # r7: Reverse acima do piso
     print("  variantes Poké/Master Ball: nome exato decide; senão REVIEW c/ a mais barata ✓")
 
 
@@ -2739,7 +2737,7 @@ def test_quote_altered_and_unknown_labels_review():
     sc = _variants_scraper(SSP)
     for lab in ("Altered Art", "Promo Stamp"):
         q = sc._tcgcsv_quote("Alolan Dugtrio (208/191)", SSP[1], [lab])
-        assert q["status"] == "REVIEW" and "não verificável" in q["reason"], (lab, q)
+        assert q["status"] == "REVIEW" and "desconhecido" in q["reason"], (lab, q)
         assert q["usd"] == 8.62, q
     assert sc._tcgcsv_quote("Nada (999/191)", SSP[1], [""]) is None, \
         "cid sem candidatos → None (caller segue o caminho legado)"

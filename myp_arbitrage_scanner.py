@@ -61,6 +61,7 @@ Changelog v5.3 (2026-05-12 — após caso Psyduck/bartsimpson):
 # NameError em qualquer setup que tenha cloudscraper (todos os production runs).
 import os
 import requests
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, margem_passa, margem_venda, roi
 try:
     import cloudscraper
@@ -108,7 +109,7 @@ MIN_EDITIONS_EXPECTED = 200      # v5.4 C2: catalog scrape sanity floor (~326 es
 # Guardas contra oferta falsa (valem para Pokémon, DBZ e One Piece):
 JUNK_RATIO = 0.5            # oferta MYP < 50% da ref = possível lixo → validar
 VOLATILE_REF_RATIO = 2.0    # ref vs menor anúncio TCG divergindo >2× → validar
-CHECKPOINT_VERSION = 4  # v4: sinais de preço (menor anúncio TCG); v3: margem sobre a VENDA
+CHECKPOINT_VERSION = 5  # 5: regra única de acabamento/versão (finish_rule)
 # Checkpoint serve pra retomar a coleta EM ANDAMENTO, nunca a de outro dia: as
 # linhas restauradas saem com o preço (oferta, TCG e câmbio) de quando foram
 # lidas. Um grupo leva ~2h30; acima deste limite, `--resume` recomeça do zero.
@@ -572,51 +573,8 @@ def normalize_card_name(name) -> str:
     return _ascii_fold(s)
 
 
-# Vocabulário da célula `td.estoque-lista-nomeenfoil` (acabamento declarado
-# pelo vendedor MYP) → subtypes do TCGplayer (`subTypeName` do tcgcsv: Normal,
-# Holofoil, Reverse Holofoil; WotC: 1st Edition/Unlimited [Holofoil]):
-#   ""/Normal    → impressão PADRÃO = subtype não-Reverse (comum: Normal; rara
-#                  SV: Holofoil; WotC: 1st Ed./Unlimited). Produto de acabamento
-#                  ÚNICO (holo-only; padrão Poké Ball só Reverse) casa esse único.
-#   Foil         → Holofoil OU Reverse Holofoil (ambíguo → menor preço)
-#   Reverse      → Reverse Holofoil
-#   Holo/Full-Art→ Holofoil não-Reverse (full art é sempre holo)
-#   Altered Art  → REVIEW sempre: no MYP (marketplace multi-jogo) é cópia
-#                  ALTERADA à mão por artista — não existe como produto TCGplayer.
-#   outro rótulo → REVIEW (desconhecido; nunca adivinhar)
-#   sem a célula → sem restrição (drift de layout): menor entre acabamentos,
-#                  exatamente como no legado.
-_MYP_FINISH_STANDARD = {"", "normal", "regular", "comum", "padrao", "non foil",
-                        "nonfoil", "nao foil", "sem foil"}
-
-
-def classify_myp_finish(label):
-    """Rótulo de acabamento MYP → (tipo, predicado sobre `subTypeName` | None).
-
-    tipo ∈ {"padrao", "foil", "especial", "desconhecido", "ausente"}; predicado
-    None = sem restrição ("ausente") ou não-mapeável ("especial"/"desconhecido")."""
-    if label is None:
-        return "ausente", None
-    t = _ascii_fold(label)
-    if "mirror" in t:                 # não tem preço próprio no TCGplayer: sempre a conferir
-        return "desconhecido", None
-    if t in _MYP_FINISH_STANDARD:
-        # Reverse e 1ª edição viriam ditas no rótulo (Diretor, 24/12)
-        return "padrao", lambda sub: "reverse" not in sub.lower() and "1st edition" not in sub.lower()
-    if "altered" in t or "alterad" in t:
-        return "especial", None
-    if "revers" in t:
-        return "foil", lambda sub: "reverse" in sub.lower()
-    if "full art" in t or "holo" in t:
-        return "foil", lambda sub: "holofoil" in sub.lower() and "reverse" not in sub.lower()
-    if "foil" in t:
-        return "foil", lambda sub: "holofoil" in sub.lower()
-    return "desconhecido", None
-
-
-FOIL_DOUBT = "Foil com mais de um acabamento possível"
-NO_LABEL_DOUBT = "sem rótulo, mais de um acabamento possível"
-NORMAL_DOUBT = "rótulo Normal, mais de um acabamento possível"   # contado à parte: pode afrouxar sozinho
+# O rótulo de acabamento do vendedor (`td.estoque-lista-nomeenfoil`) e a decisão limpa/a conferir moram
+# em `finish_rule`, a mesma função para Pokémon, Dragon Ball e One Piece.
 
 MID_REF_NOTE = ("TCGplayer sem preço de mercado (vendas) p/ esta versão: ref = mid, "
                 "a mediana dos ANÚNCIOS — pode estar inflada")
@@ -2183,17 +2141,7 @@ class MYPScraper:
                         f"{len(cands)} produtos TCG com o nº {myp_num}: "
                         + ("nome ambíguo" if exact else "nenhum com o nome exato"))
 
-        # ── 2. acabamento (rótulos da oferta EN-NM mais barata) ──
         labels = list(finish_labels or [])
-        kinds, preds = set(), []
-        for lab in labels:
-            kind, pred = classify_myp_finish(lab)
-            kinds.add(kind)
-            if pred is not None:
-                preds.append(pred)
-        shown = "/".join(finish_label_display(l) for l in labels) or "(sem oferta)"
-        if kinds & {"especial", "desconhecido"}:
-            review.append(f"acabamento MYP '{shown}' não verificável")
 
         def _quote(status, cand, sub, usd, reason):
             if cand and sub in cand.get("mid_subs", ()):
@@ -2209,37 +2157,19 @@ class MYPScraper:
             if not priced:
                 return _quote("REVIEW", ident, "", None,
                               f"{how}; produto TCG sem preço")
-            if not review:
-                todos = set(priced) | set(ident.get("subs", ()))
-                if not labels or "ausente" in kinds or not preds:
-                    possiveis = todos               # sem restrição
-                else:
-                    possiveis = {s for s in todos if any(pr(s) for pr in preds)}
-                    if not possiveis and kinds == {"padrao"} and len(todos) == 1:
-                        possiveis = todos           # produto de acabamento único
-                mapped = {s: p for s, p in priced.items() if s in possiveis}
-                if mapped:
-                    sub = min(mapped, key=mapped.get)
-                    reason, status = how, "VERIFIED"
-                    base = [min(c["prices"].values()) for c in cands if c is not ident and c["prices"]
-                            and ident["name_norm"].startswith(c["name_norm"] + " ")]
-                    if len(possiveis) > 1:
-                        dito = bool(labels) and all(_ascii_fold(x) for x in labels)
-                        tipo = FOIL_DOUBT if "foil" in kinds else NORMAL_DOUBT if dito else NO_LABEL_DOUBT
-                        status, reason = "REVIEW", (f"{tipo} ({'/'.join(sorted(possiveis))}; {how}) "
-                                                    "→ ref = menor preço")
-                    elif base and mapped[sub] > min(base):
-                        status, reason = "REVIEW", (f"{how}; versão mais cara que a comum da mesma carta: "
-                                                    "só na lista à parte até medir na amostra real")
-                    quote = _quote(status, ident, sub, mapped[sub], reason)
-                    quote["duvida_de_versao"] = status != "VERIFIED"   # identidade certa: a linha não some
-                    return quote
-                review.append(f"acabamento MYP '{shown}' não existe neste produto "
-                              f"TCG ({'/'.join(sorted(priced))})")
-            # identidade OK, acabamento não verificável → menor preço do produto
-            sub = min(priced, key=priced.get)
-            return _quote("REVIEW", ident, sub, priced[sub],
-                          "; ".join([how] + review) + " → ref = menor preço do produto")
+            # ── 2. acabamento e versão (rótulos da oferta EN-NM mais barata): finish_rule ──
+            siblings = [(c["name"], min(c["prices"].values()) if c["prices"] else None)
+                        for c in cands if c is not ident]
+            sub, doubts = finish_rule.check(
+                labels, " ".join(filter(None, [card_name, *(alt_names or [])])), ident["name"],
+                set(priced) | set(ident.get("subs", ())), priced, siblings)
+            if review or doubts:
+                reason = "; ".join([*doubts, *review, how]) + " → ref = menor preço compatível"
+                quote = _quote("REVIEW", ident, sub, priced[sub], reason)
+            else:
+                quote = _quote("VERIFIED", ident, sub, priced[sub], how)
+            quote["duvida_de_versao"] = quote["status"] != "VERIFIED"   # identidade certa: a linha não some
+            return quote
 
         # identidade não resolvida → menor preço entre os candidatos plausíveis
         best = None
@@ -2797,18 +2727,19 @@ class MYPScraper:
             q = self._tcgcsv_quote(card.name, edition_name, [label], alt_names=[name_en])
             if q is None:
                 return []
-            if q["status"] != "VERIFIED" and not q.get("duvida_de_versao"):
-                continue
+            if q["usd"] is None:
+                continue   # sem preço nenhum não há linha a montar
             version = (q["product_id"], q["finish"] if q["status"] == "VERIFIED" else label)
             is_new = version not in seen
             seen.add(version)
             price = min(prices)
+            if (q["status"] != "VERIFIED" and price == card.myp_lowest_en_nm
+                    and finish_label_display(label) in card.myp_finish.split("/")):
+                continue   # é a própria oferta da linha principal
             if not is_new or price < self.min_price:
                 continue
             ref = q["usd"] * self.fx_usd_brl
-            margin = margem_venda(ref, price)
-            if not margem_passa(margin, self.margin_threshold):
-                continue
+            margin = margem_venda(ref, price)   # abaixo do corte fica com a régua; dúvida vai a conferir
             rarity = card.rarity or self._detect_rarity(page_text)
             num = _COLLECTOR_NUM_RE.search(card.name or "")
             out.append(replace(
@@ -3251,9 +3182,10 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
         "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
         "A conferir",   # motivo que tira a linha do cálculo; vazio = entra
         "Régua",        # certa, mas abaixo do corte de compra: fica fora de Deals e Top 50
+        finish_rule.RULE_COLUMN,
     ]
     widths = [38, 32, 16, 16, 16, 12, 14, 17, 11, 13, 10, 11, 14, 14, 14, 55, 16, 55,
-              14, 16, 14, 40, 13, 70, 14, 12, 14, 14, 70, 34]
+              14, 16, 14, 40, 13, 70, 14, 12, 14, 14, 70, 34, 10]
     PRICE_COLS = {4, 5, 8, 10}      # MYP EN NM, TCG Player, Last Sale, Diff
     MYP_PRICE_COL = 4               # v5.8.8: hyperlink → página produto MYP
     TCG_PRICE_COL = 5               # v5.8.8: hyperlink → busca TCGplayer por nome
@@ -3335,6 +3267,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
             "; ".join(motivos),
             "" if motivos or margem is None or margem_passa(margem, threshold)
             else f"margem abaixo do corte de {threshold:.0%}",
+            finish_rule.RULE,
         ]
         USD_COL = 6  # v5.11.1: "TCG US$" — formato USD, não BRL
         for col, v in enumerate(vals, 1):

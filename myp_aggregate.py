@@ -43,6 +43,7 @@ from openpyxl import load_workbook
 # Reusa CardData + generate_xlsx do scanner (single source of truth)
 from myp_arbitrage_scanner import CardData, card_doubts, generate_xlsx, read_status, write_status
 from myp_summary import SEM_ORDEM
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, require_new_margin
 
 logging.basicConfig(
@@ -160,6 +161,7 @@ def load_chunk_cards(xlsx_path: Path) -> list[CardData]:
             return cards
         headers = list(rows[0])
         require_new_margin(headers)
+        finish_rule.require_rule(headers)
         for r in rows[1:]:
             card = card_from_row(headers, r)
             if card:
@@ -199,15 +201,29 @@ def _juntar(leituras: list[dict]) -> dict:
     if len(leituras) == 1:
         return leituras[0]
     horas = [_lido_em(o) for o in leituras]
-    if None not in horas and len(set(horas)) == len(horas):
-        return leituras[horas.index(max(horas))]     # há ordem: vale só a mais nova, com o estado dela
+    ordenado = None not in horas and len(set(horas)) == len(horas)
+    base = [leituras[horas.index(max(horas))]] if ordenado else leituras   # entre limpas vale a mais nova
+    duvidas = [(p, c) for o in leituras for p, c in o.items() if card_doubts(c)]   # a dúvida vence sempre
+
     def par(p, c):   # os dois preços; em USD quando há, para o câmbio não virar diferença
         ref = c.tcg_real_usd or c.tcg_player_price
         return p, round(ref, 2) if isinstance(ref, (int, float)) else ref
 
-    discordam = len({frozenset(par(p, c) for p, c in o.items()) for o in leituras}) > 1
-    precos = dict.fromkeys(p for o in leituras for p in o)
-    juntas = {p: _confirmada_vale(*(o[p] for o in leituras if p in o)) for p in precos}
+    discordam = not ordenado and len({frozenset(par(p, c) for p, c in o.items()) for o in leituras}) > 1
+    juntas, atuais = {}, {p for o in base for p in o}
+    for p in dict.fromkeys(p for o in base for p in o):
+        ruins = [c for q, c in duvidas if q == p]
+        card = juntas[p] = _confirmada_vale(*(ruins or [o[p] for o in base if p in o]))
+        outra = [c for q, c in duvidas if q not in atuais and c.myp_finish == card.myp_finish]
+        if not ruins and outra:
+            card.match_reason = "; ".join(filter(None, (
+                "outra leitura da mesma oferta ficou em dúvida: " + "; ".join(card_doubts(outra[0])),
+                card.match_reason)))
+            card.match_status = "REVIEW"
+    acabamentos = {c.myp_finish for c in juntas.values()}
+    for q, c in duvidas:   # dúvida de um acabamento que a leitura mais nova não trouxe: não some
+        if q not in juntas and c.myp_finish not in acabamentos:
+            juntas[q] = c
     if discordam:
         for c in juntas.values():
             antigo = "" if c.match_reason.startswith(SEM_ORDEM) else c.match_reason

@@ -41,7 +41,8 @@ def test_portugues_legivel_nao_esconde_ingles_sem_preco(normal, tem_principal, s
     _seller_row("Inglês", NM, "--", foil="Jumbo"), ""])
 def test_linha_que_nao_e_ingles_nm_nao_suja(linha):
     sc, cards = _scan("55,00", PT + linha)
-    assert cards and all(c.match_status == V and not c.en_truncation_risk for c in cards)
+    assert cards and all(not c.en_truncation_risk for c in cards)
+    assert all(c.match_status == V or c.match_reason.startswith("Reverse mais cara") for c in cards)
     assert not any(NOTA in w for w in sc.coverage_warnings)
 
 

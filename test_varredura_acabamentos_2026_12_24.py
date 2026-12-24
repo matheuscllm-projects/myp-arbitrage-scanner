@@ -2,6 +2,7 @@
 acabamentos. Só sai VERIFIED o rótulo que aponta um único preço. O significado está escrito aqui, à mão."""
 import pytest
 
+import finish_rule
 import myp_aggregate
 import myp_dbz_scanner as D
 from myp_arbitrage_scanner import MYPScraper
@@ -34,7 +35,8 @@ def test_so_sai_confirmado_o_rotulo_que_aponta_um_preco(label):
         possiveis = subs & means if means else set()
         if not possiveis and means and N in means and len(subs) == 1:
             possiveis = subs                       # produto de acabamento único
-        assert (_quote(label, subs)["status"] == "VERIFIED") == (len(possiveis) == 1), (label, subs)
+        # r7: o preço sobe na ordem alfabética, então só o primeiro acabamento está no piso
+        assert (_quote(label, subs)["status"] == "VERIFIED") == (possiveis == {min(subs)}), (label, subs)
 
 
 @pytest.mark.parametrize("label,subs,motivo", [("Foil", {H, R}, "Foil com mais de um"), ("", {N, H}, "sem rótulo"),
@@ -43,7 +45,7 @@ def test_motivo_proprio_por_caso(label, subs, motivo):
     assert _quote(label, subs)["reason"].startswith(motivo)
 
 
-@pytest.mark.parametrize("label,subs", [("", {N, R}), ("", {UN, E1}), ("Normal", {N, R}), ("Reverse", {N, R})])
+@pytest.mark.parametrize("label,subs", [("", {N, R}), ("Normal", {N, R})])
 def test_fora_da_duvida(label, subs):
     assert _quote(label, subs)["status"] == "VERIFIED"
 
@@ -55,10 +57,11 @@ def test_versao_mais_cara_que_a_comum_vai_a_conferir():
 
 @pytest.mark.parametrize("title,prices,duvida", [
     ("Goku", {"Normal": 1.0}, False), ("Goku", {"Normal": 1.0, "Foil": 2.0}, True), ("Goku", {"Normal": 1.0, "Foil": None}, True),
-    ("Goku Foil", {"Normal": 1.0, "Foil": 2.0}, False), ("Goku Foil", {"Foil": 1.0, "Holofoil": 2.0}, True),
+    ("Goku Foil", {"Normal": 1.0, "Foil": 2.0}, True), ("Goku Foil", {"Foil": 1.0, "Holofoil": 2.0}, True),
     ("Goku Mirror", {"Normal": 1.0}, True)])
 def test_dbz_e_op(title, prices, duvida):
-    assert bool(D.finish_ambiguous(prices, title)) is duvida
+    priced = {k: v for k, v in prices.items() if v is not None}
+    assert bool(finish_rule.check([None], title, "Goku", set(prices), priced, by_name=True)[1]) is duvida
 
 
 @pytest.mark.parametrize("inverte", [False, True])

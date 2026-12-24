@@ -14,6 +14,7 @@ Uso:
 from __future__ import annotations
 
 from chat_format import reference_price, status_banner
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, margem_passa, require_new_margin
 
 import argparse
@@ -264,7 +265,8 @@ def doubt_reasons(c: dict) -> list:
             out.append("referência sem versão confirmada: o acabamento da oferta não foi conferido")
     if status == "REVIEW":
         motivo = str(c.get("Match Reason") or "").strip()
-        proprio = (SEM_ORDEM, "Foil com mais de um", "sem rótulo, mais de um", "rótulo Normal, mais")   # contados à parte
+        proprio = (SEM_ORDEM, "Foil com mais de um", "sem rótulo, mais de um", "rótulo Normal, mais",
+                   "Reverse mais cara", "versão mais cara")   # contados à parte
         out.append(motivo if motivo.startswith(proprio) else "versão a conferir: " + motivo)
     out += _price_reasons(c)
     if _is_rarity_mislabel(c):
@@ -337,6 +339,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         if rows:
             headers = list(rows[0])
             require_new_margin(headers)
+            finish_rule.require_rule(headers)
             for r in rows[1:]:
                 rec = dict(zip(headers, r))
                 if rec.get("Card Name"):

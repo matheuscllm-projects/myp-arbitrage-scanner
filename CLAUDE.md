@@ -326,6 +326,11 @@ ambas com a coluna **`Carta`** (nome + número) e a coluna **`Links`**
    (sozinho fica nas Deals, com o aviso na coluna `⚠️ Single Seller`; pedido do operador,
    v5.8.4). O motivo nasce num lugar só: `myp_summary.doubt_reasons`.
 
+Acabamento e versão são decididos num lugar só, `finish_rule.py`, nos três jogos: rótulo exato,
+subtipo sem preço conta, referência acima do acabamento mais barato do produto vai a conferir, termo de versão sem produto próprio vai a conferir. No consolidado a dúvida de
+qualquer leitura vence, também com data; para limpá-la, releia a oferta numa pasta nova. Planilha sem a
+coluna "Regra de versão" é recusada: refaça o scan.
+
 **Régua de compra não é dúvida:** linha certa abaixo do corte fica na aba `All EN Cards`
 com a margem e a coluna `Régua` preenchida, fora de Deals, Top 50, Top 10 e totais.
 
@@ -561,6 +566,7 @@ myp_dbz_scanner.py         scanner PARALELO de DRAGON BALL (dbsfusion+dbsmasters
 myp_dbz_summary.py         a ENTREGA do scan DBZ (espelho do myp_summary.py)
 myp_op_scanner.py          scanner PARALELO de ONE PIECE (/onepiece vs tcgcsv 68) — ver seção própria
 myp_op_summary.py          a ENTREGA do scan OP (espelho do myp_dbz_summary.py)
+finish_rule.py             acabamento/versão: limpa ou a conferir, a mesma função nos três jogos
 myp_aggregate.py           agrega os XLSX dos chunks dos workflows num consolidado
 bench.py                   micro-benchmark do loop de otimização (mockado; --live = real)
 drift_check.py             canário de drift: roda ANTES do scan no daily workflow, valida
