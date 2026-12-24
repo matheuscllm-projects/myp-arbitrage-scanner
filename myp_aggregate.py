@@ -41,7 +41,8 @@ if (sys.stdout.encoding or "").lower() != "utf-8":
 from openpyxl import load_workbook
 
 # Reusa CardData + generate_xlsx do scanner (single source of truth)
-from myp_arbitrage_scanner import CardData, generate_xlsx, read_status, write_status
+from myp_arbitrage_scanner import CardData, card_doubts, generate_xlsx, read_status, write_status
+from myp_summary import SEM_ORDEM
 from margin import COL_MARGEM, COL_ROI, require_new_margin
 
 logging.basicConfig(
@@ -185,35 +186,33 @@ def _lido_em(ofertas: dict) -> datetime | None:
     return max(horas)
 
 
-def _confirmada_vale(a: CardData, b: CardData) -> CardData:
-    """Mesma oferta e mesmo preço: a confirmada; depois a marcada a conferir; depois a primeira."""
+def _confirmada_vale(*cartas: CardData) -> CardData:
+    """Mesma oferta e mesmo preço: a confirmada; depois a marcada a conferir. Entre iguais, a com
+    mais dúvidas, para o resultado não depender da ordem dos arquivos."""
     ordem = ("VERIFIED", "REVIEW", "")
-    return min(a, b, key=lambda c: ordem.index(c.match_status) if c.match_status in ordem else 1)
+    return min(cartas, key=lambda c: (ordem.index(c.match_status) if c.match_status in ordem else 1,
+                                      -len(card_doubts(c)), repr(c)))
 
 
-def _juntar(velha: dict, nova: dict) -> dict:
-    """Duas leituras (preço do MYP → carta) da mesma oferta, de arquivos diferentes."""
-    juntas = {p: _confirmada_vale(velha[p], nova[p]) for p in velha if p in nova}
-    so_velha = {p: c for p, c in velha.items() if p not in nova}
-    so_nova = {p: c for p, c in nova.items() if p not in velha}
-    antes, depois = _lido_em(velha), _lido_em(nova)
-    if antes and depois and antes != depois:          # preço diferente: vale a mais nova
-        resto = so_nova if depois > antes else so_velha
-    elif so_velha and so_nova and (len(velha) > 1 or len(nova) > 1):
-        resto = {**so_velha, **so_nova}               # uma leitura já traz várias ofertas: não dá para parear
-    elif so_velha and so_nova:                        # sem ordem: fica a linha a conferir
-        soltas = {**so_velha, **so_nova}
-        resto = {p: c for p, c in soltas.items() if c.match_status != "VERIFIED"}
-        if not resto:
-            p = max(soltas, key=lambda x: x or 0)
-            soltas[p].match_status = "REVIEW"
-            soltas[p].match_reason = "preço diferente em duas leituras sem data que diga a mais nova"
-            resto = {p: soltas[p]}
-        for c in resto.values():
-            c.match_status = c.match_status or "REVIEW"   # sem status também não sai limpa
-    else:                                             # só há oferta a mais de um lado
-        resto = so_velha or so_nova
-    return {**juntas, **resto}
+def _juntar(leituras: list[dict]) -> dict:
+    """Todas as leituras (preço do MYP → carta) da mesma oferta, uma por arquivo, decididas de uma vez."""
+    if len(leituras) == 1:
+        return leituras[0]
+    horas = [_lido_em(o) for o in leituras]
+    if None not in horas and len(set(horas)) == len(horas):
+        return leituras[horas.index(max(horas))]     # há ordem: vale só a mais nova, com o estado dela
+    def par(p, c):   # os dois preços; em USD quando há, para o câmbio não virar diferença
+        ref = c.tcg_real_usd or c.tcg_player_price
+        return p, round(ref, 2) if isinstance(ref, (int, float)) else ref
+
+    discordam = len({frozenset(par(p, c) for p, c in o.items()) for o in leituras}) > 1
+    precos = dict.fromkeys(p for o in leituras for p in o)
+    juntas = {p: _confirmada_vale(*(o[p] for o in leituras if p in o)) for p in precos}
+    if discordam:
+        for c in juntas.values():
+            antigo = "" if c.match_reason.startswith(SEM_ORDEM) else c.match_reason
+            c.match_status, c.match_reason = "REVIEW", "; ".join(filter(None, (SEM_ORDEM, antigo)))
+    return juntas
 
 
 def main() -> int:
@@ -278,7 +277,7 @@ def main() -> int:
     def page(c):
         return c.product_url or f"{c.name}|{c.edition}"
 
-    best: dict[tuple, dict] = {}
+    leituras: dict[tuple, list] = {}
     for chunk_cards in chunks:
         rows: dict[tuple, dict] = {}
         for c in chunk_cards:
@@ -287,9 +286,12 @@ def main() -> int:
             price = c.myp_lowest_en_nm
             found[price] = _confirmada_vale(found[price], c) if price in found else c
         for key, found in rows.items():
-            best[key] = _juntar(best[key], found) if key in best else found
+            leituras.setdefault(key, []).append(found)
+    # antes de juntar, que rebaixa as cartas no lugar
+    confirmed = {page(c) for vistas in leituras.values() for o in vistas for c in o.values()
+                 if c.match_status == "VERIFIED"}
+    best = {key: _juntar(vistas) for key, vistas in leituras.items()}
 
-    confirmed = {page(c) for found in best.values() for c in found.values() if c.match_status == "VERIFIED"}
     for found in best.values():
         # sem status (com ou sem identidade TCG) na página que tem a confirmada:
         # não pode sair como negócio limpo

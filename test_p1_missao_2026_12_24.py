@@ -77,7 +77,8 @@ def test_dbz_e_op_marcam_revisar(monkeypatch, scanner, summary):
     card = _dbz_op(monkeypatch, scanner, html)
     assert card.en_truncation_risk and card.en_unread
     assert any(NOTA in f for f in summary.row_flags({"⚠️ EN Trunc": "⚠️ SEM PREÇO"}))
-    assert summary.row_flags({"⚠️ EN Trunc": "⚠️ MAYBE"}) == []
+    assert summary.row_flags({"⚠️ EN Trunc": "⚠️ MAYBE"}) == [
+        "lista de vendedores lida pela metade: pode haver oferta mais barata"]
 
 
 # --- consolidado ------------------------------------------------------------------
@@ -102,9 +103,9 @@ def test_linha_sem_identidade_de_outra_pagina_nao_muda(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("a,b", [(R, V), ("", V), (V, R), (V, "")])
 def test_oferta_a_conferir_nao_some_entre_arquivos(monkeypatch, tmp_path, a, b):
-    """Sem "Updated" não há mais nova: fica uma linha, a que não é confirmada (parecer do 9481a35)."""
+    """Sem "Updated" não há mais nova: as duas ficam, a conferir (parecer da r4)."""
     got = _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)])
-    assert got == [(a or R, 60.0) if a != V else (b or R, 70.0)]
+    assert got == [(R, 60.0), (R, 70.0)]
 
 
 # --- revisão do e15e647: identidade da oferta e uma só regra de "limpo" -----------

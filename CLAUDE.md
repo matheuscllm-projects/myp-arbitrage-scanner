@@ -299,52 +299,35 @@ nunca improvisa um formato diferente.
 
 #### O que o `myp_summary.py` gera (e que você entrega assim, sem mexer)
 
-São até **seis tabelas de deals** (a de preço a validar, a de variante a validar, a de suspeitos e a
-de fallback só aparecem se houver linhas) — mais uma **seção diagnóstica
-condicional** (`🚨 EN truncation risk`, sobre o universo de cartas, não sobre
-deals; por isso é a única sem coluna Links). **TODAS as tabelas de deals** trazem a coluna **`Carta`**
-(nome + número) e a coluna **`Links`** (`[oferta](url_MYP) · [TCG](url_TCGplayer)`):
+**Na dúvida, a oferta sai do cálculo de arbitragem (dono, 24/12/2026).** São duas tabelas,
+ambas com a coluna **`Carta`** (nome + número) e a coluna **`Links`**
+(`[oferta](url_MYP) · [TCG](url_TCGplayer)`):
 
-1. **🟢 Deals limpos** (todos; sem flag SIR/HR/SAR **e com preço REAL** — os
-   confiáveis). Colunas, nesta ordem:
+1. **🟢 Deals limpos** (todos os certos no corte ou acima). Colunas, nesta ordem:
    ```
    | # | Margem % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Links |
    ```
-2. **🚩 Deals com preço a validar** (2026-12-22, preço REAL e versão certa, mas com
-   sinal de oferta falsa, os mesmos do DBZ/OP): `⚠️ Possível Lixo` = oferta abaixo de
-   50% da referência (ou seja, **toda** margem acima de 50% cai aqui);
-   `⚠️ Ref Volátil` = referência × menor anúncio do TCGplayer (`TCG Low US$`)
-   divergindo mais de 2×. **"(validar manualmente)"**; a margem não muda e pode ser
-   um ótimo deal. Mesmas colunas do balde limpo + `Motivo`.
-3. **🔎 Deals com variante/acabamento TCG a validar** (v5.20, pendencias#10 —
-   preço REAL tcgcsv, mas o join não achou UM produto/acabamento: número com
-   versões Poké Ball/Master Ball sem nome exato, acabamento da oferta MYP que não
-   existe no produto, denominador divergente, rótulo `Altered Art`/desconhecido).
-   Referência = a versão **mais barata** entre os candidatos (margem = piso, nunca
-   inflada). **"(validar manualmente)"**; motivo na coluna `Motivo`. Colunas:
+2. **⚠️ A conferir (fora do cálculo de arbitragem)**: sem margem, ROI nem diferença; não
+   entra em Deals, Top 50, Top 10 nem totais; na ordem da coleta, com a contagem por
+   motivo no topo (linha com várias dúvidas conta uma vez). Colunas:
    ```
-   | # | Margem (piso) | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Motivo | Links |
+   | # | Carta | Set | Raridade | MYP R$ | TCG US$ | TCG R$ | Motivo | Links |
    ```
-4. **⚠️ Deals com flag supranumerário** (`card_num > set_total`, ex. `226/217` —
-   raridade dita "Comum" no MYP mas provavelmente IR/SIR/SAR). Marcados
-   **"(validar manualmente)"** no título da seção. Colunas:
-   ```
-   | # | Carta | Edição | MYP R$ | TCG R$ | Margem (suspeita) | Links |
-   ```
-5. **🚨 Deals com flag TCG suspect** (preço TCG declarado destoa da última venda —
-   mapeamento de carta provavelmente furado). Também **"(validar manualmente)"**.
-   Colunas:
-   ```
-   | # | Carta | Edição | MYP R$ | TCG decl R$ | Última venda R$ | Margem (fake) | Links |
-   ```
-6. **⚠️ Deals com preço FALLBACK `.estat-tcg`** (v5.14.3 — preço TCG é estimativa
-   do MYP, **não** o real do TCGplayer; margem pode ser ILUSÓRIA). Saem do balde
-   limpo de propósito; **"(validar manualmente)"**. Desde a v5.15 o CI usa
-   `--tcg-source tcgcsv` e entrega preço REAL — um deal só cai neste balde
-   (localmente ou no CI) quando **nenhuma** fonte real cobriu o set. Colunas:
-   ```
-   | # | Margem (estimada) | MYP R$ | TCG est. R$ | Dif (est.) | Carta | Set | Raridade | Cond | Qtd | Links |
-   ```
+   Motivos: TCG suspeito; preço de reserva do MYP (`.estat-tcg`, cuja versão o scanner não
+   confere, mesmo quando o tcgcsv reconheceu o produto); referência sem versão confirmada
+   (pokemontcg.io usa o menor preço entre os acabamentos; planilha antiga sem status);
+   versão a conferir (REVIEW); preços
+   diferentes entre leituras sem data; oferta abaixo da metade da referência; referência
+   instável; raridade "Comum" em carta supranumerária; lista de vendedores lida pela metade;
+   só 1 vendedor em inglês **junto** de outra dúvida ou de número acima do total do set
+   (sozinho fica nas Deals, com o aviso na coluna `⚠️ Single Seller`; pedido do operador,
+   v5.8.4). O motivo nasce num lugar só: `myp_summary.doubt_reasons`.
+
+**Régua de compra não é dúvida:** linha certa abaixo do corte fica na aba `All EN Cards`
+com a margem e a coluna `Régua` preenchida, fora de Deals, Top 50, Top 10 e totais.
+
+A planilha traz as abas `🔥 Deals`, `All EN Cards` (certas e depois as a conferir),
+`🏆 Top 50 Margin`, `A conferir` e `Summary`.
 
 Significado das colunas:
 
@@ -367,13 +350,10 @@ Significado das colunas:
 
 #### Mostre TODOS os deals — nada de amostra curada
 
-A entrega traz **todos** os deals de cada bucket (limpos / preço a validar / variante a validar /
-supranumerário / suspeito / fallback), **não** uma seleção curada de "os
-melhores". Os buckets preço a validar, variante a validar, supranumerário, suspeito e fallback
-**sempre** vão marcados como **"validar manualmente"** com o caveat de que a margem pode ser falsa (mapeamento de carta
-errado / variante misclassificada / preço estimado). Você reporta margem, flags
-e fontes; **a decisão de comprar é do operador** — não rankeie "BUY NOW" nem
-recomende capital.
+A entrega traz **todos** os deals limpos e **todas** as linhas a conferir, **não** uma
+seleção curada. Você reporta margem, motivos e fontes; **a decisão de comprar é do
+operador** — não rankeie "BUY NOW" nem recomende capital, e nunca calcule margem para
+uma linha a conferir.
 
 #### Comando literal pra gerar a entrega
 
@@ -440,11 +420,11 @@ mão" — rode o script.**
 - **Convenções:** margem SOBRE A VENDA `(TCG_BRL − MYP_BRL)/TCG_BRL` (+ coluna ROI aquisição %);
   `--threshold` percent INTEIRO (30); piso R$50; NM/EN herdados; guardas da
   frota: oferta <50% da ref = flag **possível lixo**, market vs menor
-  anúncio TCG >2× = flag **ref volátil** — ambos rebaixam pra REVISAR na
-  entrega.
+  anúncio TCG >2× = flag **ref volátil** — ambos tiram a linha do cálculo
+  (REVISAR).
 - **Entrega** = `myp_dbz_summary.py` (espelho do `myp_summary.py`): buckets
-  🟢 limpos / 🚨 REVISAR (flag por linha) / ⚠️ Sem referência / 🚨 EN
-  truncation, TODOS com `Carta` = nome+código e 2 links por linha
+  🟢 limpos / 🚨 REVISAR (a conferir: sem margem, fora do
+  cálculo) / ⚠️ Sem referência, TODOS com `Carta` = nome+código e 2 links por linha
   (`[oferta] · [TCG]`; linha sem produto casado leva link de BUSCA). Colar
   VERBATIM — mesmo contrato de entrega do Pokémon.
 - 🎯 **Skill `scan-myp-dbz`** (`.claude/skills/scan-myp-dbz/SKILL.md`):
@@ -504,10 +484,10 @@ mão" — rode o script.**
   o risco nº 1 em One Piece — lição do op_scanner do card-trader; o filtro
   EN herdado é o guard); guardas da frota: oferta <50% da ref = flag
   **possível lixo**, market vs menor anúncio TCG >2× = flag **ref
-  volátil** — ambos rebaixam pra REVISAR na entrega.
+  volátil** — ambos tiram a linha do cálculo (REVISAR).
 - **Entrega** = `myp_op_summary.py` (espelho do `myp_dbz_summary.py`):
-  buckets 🟢 limpos / 🚨 REVISAR (flag por linha) / ⚠️ Sem referência /
-  🚨 EN truncation, TODOS com `Carta` = nome+código e 2 links por linha
+  buckets 🟢 limpos / 🚨 REVISAR (a conferir: sem margem, fora do cálculo) /
+  ⚠️ Sem referência, TODOS com `Carta` = nome+código e 2 links por linha
   (`[oferta] · [TCG]`; linha sem produto casado leva link de BUSCA). Colar
   VERBATIM — mesmo contrato de entrega do Pokémon.
 - 🎯 **Skill `scan-myp-op`** (`.claude/skills/scan-myp-op/SKILL.md`):
@@ -573,7 +553,7 @@ iterativo de dev — **medir → mudar → verificar → repetir**:
 
 ```
 myp_arbitrage_scanner.py   o scanner (MYP → preço TCG real → XLSX). Cabeçalho traz a versão
-myp_summary.py             a ENTREGA canônica: XLSX → markdown (5 buckets de deals + seção diagnóstica condicional) — ver seção 📤
+myp_summary.py             a ENTREGA canônica: XLSX → markdown (deals limpos + lista a conferir) — ver seção 📤
 myp_dbz_scanner.py         scanner PARALELO de DRAGON BALL (dbsfusion+dbsmasters vs tcgcsv 80/27) — ver seção própria
 myp_dbz_summary.py         a ENTREGA do scan DBZ (espelho do myp_summary.py)
 myp_op_scanner.py          scanner PARALELO de ONE PIECE (/onepiece vs tcgcsv 68) — ver seção própria

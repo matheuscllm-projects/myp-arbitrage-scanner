@@ -101,22 +101,20 @@ def test_entrega_separa_e_nenhum_deal_some(tmp_path):
     out = tmp_path / "x.xlsx"
     generate_xlsx(cards, str(out), threshold=0.30)
     md = _summary(out, tmp_path)
-    limpos, preco = _secao(md, "Deals limpos"), _secao(md, "preço a validar")
-    variante = _secao(md, "variante/acabamento")
+    limpos, conferir = _secao(md, "Deals limpos"), _secao(md, "A conferir")
     assert "Limpa" in limpos and not any(n in limpos for n in ("Lixo", "Volatil", "Ambos"))
-    assert "Lixo" in preco and "abaixo da metade" in preco
-    assert "Volatil" in preco and "US$" in preco and "5.00" in preco.replace(",", ".")
-    assert "Limpa" not in preco and "Ambos" not in preco
-    assert "Ambos" in variante and "variante X" in variante and "abaixo da metade" in variante
-    assert "**🚩 Preço a validar:** 2" in md
+    assert "Limpa" not in conferir and all(n in conferir for n in ("Lixo", "Volatil", "Ambos"))
+    assert "abaixo da metade" in conferir and "US$" in conferir and "5.00" in conferir.replace(",", ".")
+    assert "variante X" in conferir
+    assert "**A conferir (fora do cálculo):** 3" in md
     # tabela alinhada: toda linha com o nº de colunas do cabeçalho
-    linhas = [l for l in preco.splitlines() if l.startswith("|")]
-    assert len({l.count("|") for l in linhas}) == 1 and len(linhas) == 4
+    linhas = [l for l in conferir.splitlines() if l.startswith("|")]
+    assert len({l.count("|") for l in linhas}) == 1 and len(linhas) == 5
 
     wb = load_workbook(out)
     names = lambda s: {r[0] for r in wb[s].iter_rows(min_row=2, values_only=True)}
-    assert {"Lixo (058/102)", "Volatil (058/102)"} <= names("🚨 Validate Manually")
-    assert "Limpa (058/102)" not in names("🚨 Validate Manually")
+    assert names("A conferir") == {"Lixo (058/102)", "Volatil (058/102)", "Ambos (058/102)"}
+    assert names("🔥 Deals") == {"Limpa (058/102)"}
 
 
 def test_sinais_sobrevivem_ao_aggregate(tmp_path):

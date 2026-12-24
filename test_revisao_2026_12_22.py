@@ -92,7 +92,7 @@ def _wants_index(sc, fn):
 def _card(**kw):
     base = dict(name="Pikachu (058/102)", edition="E", product_url="https://x/1",
                 myp_lowest_en_nm=60.0, tcg_player_price=120.0, tcg_real_usd=24.0,
-                tcg_source="tcgcsv", margin_pct=0.5, margin_brl=60.0, roi_pct=1.0,
+                tcg_source="tcgcsv", match_status="VERIFIED", margin_pct=0.5, margin_brl=60.0, roi_pct=1.0,
                 en_nm_sellers=3)
     return CardData(**{**base, **kw})
 

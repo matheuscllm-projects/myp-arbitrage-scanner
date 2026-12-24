@@ -27,7 +27,9 @@ from chat_format import reference_price, status_banner
 from margin import COL_MARGEM, COL_ROI, margem_passa, require_new_margin
 
 import argparse
+import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -138,6 +140,8 @@ def row_flags(c: dict) -> list[str]:
         flags.append("1 seller EN (possível mislabel de idioma)")
     if c.get("⚠️ EN Trunc") == "⚠️ SEM PREÇO":
         flags.append("oferta em inglês sem preço legível: pode ser mais barata, confira")
+    elif c.get("⚠️ EN Trunc"):
+        flags.append("lista de vendedores lida pela metade: pode haver oferta mais barata")
     return flags
 
 
@@ -172,11 +176,15 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
         except (TypeError, ValueError):
             return 0.0
 
-    deals = sorted((c for c in all_cards if margem_passa(margin(c), deal_floor)),
-                   key=margin, reverse=True)
-    deals_clean = [c for c in deals if not row_flags(c)]
-    deals_review = [c for c in deals if row_flags(c)]
-    truncations = [c for c in all_cards if c.get("⚠️ EN Trunc")]
+    def flags(c):   # a planilha traz o motivo; a antiga, sem a coluna, é recalculada
+        if "A conferir" in c:
+            return str(c.get("A conferir") or "")
+        return "; ".join(row_flags(c))
+
+    # Dúvida sai da conta antes do corte: sem margem, ela sumiria calada depois dele.
+    deals_review = [c for c in all_cards if flags(c)]          # ordem da coleta
+    deals_clean = sorted((c for c in all_cards if not flags(c) and margem_passa(margin(c), deal_floor)),
+                         key=margin, reverse=True)
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     thr_label = f"{round(deal_floor * 100, 4):g}%"
@@ -195,9 +203,8 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
     lines.append(
         f"**Cards EN NM ≥ piso:** {len(all_cards) + len(semref)} "
         f"({len(all_cards)} com referência + {len(semref)} sem) | "
-        f"**Deals (≥{thr_label}):** {len(deals)} | "
-        f"**Limpos:** {len(deals_clean)} | **REVISAR:** {len(deals_review)} | "
-        f"**Truncation:** {len(truncations)}")
+        f"**Deals (≥{thr_label}):** {len(deals_clean)} | "
+        f"**Limpos:** {len(deals_clean)} | **REVISAR:** {len(deals_review)}")
     lines.append("")
     lines.append(
         f"Margem SOBRE A VENDA `(TCG R$ − MYP R$) ÷ TCG R$` (ROI em coluna à parte), sem taxas · "
@@ -252,32 +259,27 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
                 f"{c.get('NM Sellers') or 0} | {links} |")
     lines.append("")
 
-    # ── 🚨 REVISAR ──
+    # ── 🚨 REVISAR: fora do cálculo, sem margem, ROI nem diferença ──
     if deals_review:
-        lines.append("## 🚨 REVISAR — deals com flag (validar manualmente)")
+        lines.append("## 🚨 REVISAR — a conferir, fora do cálculo de arbitragem")
         lines.append("")
-        lines.append("> Margem ≥ threshold mas com sinal de cautela por linha: "
-                     "**possível lixo** (oferta <50% da referência — anúncio "
-                     "errado/scam/condição mislabelada), **referência volátil** "
-                     "(market e menor anúncio TCG divergem >2× — preço fino) ou "
-                     "**1 seller EN** (possível mislabel de idioma). A margem "
-                     "NÃO muda — valide no link TCG antes de operar.")
+        lines.append("> Na dúvida, a oferta fica fora: sem margem nem lucro, fora de ranking e total. "
+                     "Confira a oferta e o preço nos dois links.")
         lines.append("")
-        lines.append("| # | Margem venda % | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set | Raridade | Cond | Qtd | Flag | Links |")
-        lines.append("|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|---|")
+        contagem = Counter(re.split(r"[:(;]", flags(c))[0].strip() for c in deals_review)
+        lines.append("Por motivo: " + " · ".join(f"{m}: {n}" for m, n in contagem.most_common()))
+        lines.append("")
+        lines.append("| # | Carta | Set | MYP R$ | TCG US$ | TCG R$ | Motivo | Links |")
+        lines.append("|---|---|---|---:|---:|---:|---|---|")
         for i, c in enumerate(deals_review, 1):
             carta = md_cell(carta_label(c.get("EN Name") or c.get("Card Name"),
                                         c.get("Código")))
             links = delivery_links(c.get("URL"), c.get("TCG URL"),
                                    c.get("EN Name"), c.get("Código"))
-            flag = md_cell("; ".join(row_flags(c)))
             lines.append(
-                f"| {i} | {fmt_pct(c.get(COL_MARGEM))} | {fmt_pct(c.get(COL_ROI))} | "
-                f"{fmt_brl(c.get('MYP EN NM (R$)'))} | "
-                f"{reference_price(fmt_usd(c.get('TCG US$')), c.get('TCG URL'))} | {fmt_brl(c.get('Diff (R$)'))} | "
-                f"{carta} | {md_cell(c.get('Edition'))} | "
-                f"{md_cell(c.get('Rarity')) or '—'} | NM | "
-                f"{c.get('NM Sellers') or 0} | {flag} | {links} |")
+                f"| {i} | {carta} | {md_cell(c.get('Edition'))} | {fmt_brl(c.get('MYP EN NM (R$)'))} | "
+                f"{reference_price(fmt_usd(c.get('TCG US$')), c.get('TCG URL'))} | "
+                f"{fmt_brl(c.get('TCG Player (R$)'))} | {md_cell(flags(c))} | {links} |")
         lines.append("")
 
     # ── ⚠️ sem referência ──
@@ -303,25 +305,6 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
                 f"{fmt_brl(s.get('MYP EN NM (R$)'))} | "
                 f"{s.get('NM Sellers') or 0} | {md_cell(s.get('Motivo'))} | "
                 f"{links} |")
-        lines.append("")
-
-    # ── truncation (diagnóstico) ──
-    if truncations:
-        lines.append("## 🚨 EN truncation risk (preço pode estar superestimado)")
-        lines.append("")
-        lines.append("> Seller table bateu o cap sem EN visível / paginação "
-                     "incompleta — pode existir EN NM mais barato não visto. "
-                     "Validar na página do produto.")
-        lines.append("")
-        lines.append("| Carta | Set | MYP R$ reportado | Links |")
-        lines.append("|---|---|---:|---|")
-        for c in truncations:
-            carta = md_cell(carta_label(c.get("EN Name") or c.get("Card Name"),
-                                        c.get("Código")))
-            links = delivery_links(c.get("URL"), c.get("TCG URL"),
-                                   c.get("EN Name"), c.get("Código"))
-            lines.append(f"| {carta} | {md_cell(c.get('Edition'))} | "
-                         f"{fmt_brl(c.get('MYP EN NM (R$)'))} | {links} |")
         lines.append("")
 
     lines.append("---")

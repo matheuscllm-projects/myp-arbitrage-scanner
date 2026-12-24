@@ -37,9 +37,9 @@ def _agrega(monkeypatch, tmp_path, *chunks):
 
 @pytest.mark.parametrize("outro", [R, ""])
 def test_aggregate_verified_que_veio_depois_nao_apaga_a_outra(monkeypatch, tmp_path, outro):
-    """Preço diferente sem "Updated": mesma oferta, fica a que não é confirmada (parecer do 9481a35)."""
+    """Preço diferente sem "Updated": as duas ficam, a conferir (parecer da r4)."""
     got = _agrega(monkeypatch, tmp_path, [_linha(outro, 60.0)], [_linha(V, 70.0)])
-    assert got == [(R, 60.0)]
+    assert got == [(R, 60.0), (R, 70.0)]
 
 
 def test_aggregate_nao_perde_verified_do_mesmo_chunk(monkeypatch, tmp_path):
@@ -47,7 +47,7 @@ def test_aggregate_nao_perde_verified_do_mesmo_chunk(monkeypatch, tmp_path):
     direto mostra as duas, e o consolidado também tem de mostrar."""
     chunk = [_linha(R, 60.0), _linha(V, 70.0)]
     assert _agrega(monkeypatch, tmp_path, chunk) == [(R, 60.0), (V, 70.0)]
-    assert _agrega(monkeypatch, tmp_path, [_linha(R, 65.0)], chunk) == [(R, 60.0), (R, 65.0), (V, 70.0)]
+    assert _agrega(monkeypatch, tmp_path, [_linha(R, 65.0)], chunk) == [(R, 60.0), (R, 65.0), (R, 70.0)]
 
 
 def test_aggregate_sem_status_ao_lado_da_verified_sai_a_conferir(monkeypatch, tmp_path):
@@ -66,12 +66,12 @@ def test_aggregate_sem_status_sozinha_nao_muda(monkeypatch, tmp_path):
 def test_aggregate_ordem_dos_chunks_nao_apaga_oferta_a_conferir(monkeypatch, tmp_path, inverte):
     chunks = [[_linha(V, 70.0)], [_linha(R, 60.0), _linha(V, 70.0)]]
     got = _agrega(monkeypatch, tmp_path, *(chunks[::-1] if inverte else chunks))
-    assert got == [(R, 60.0), (V, 70.0)]
+    assert got == [(R, 60.0), (R, 70.0)]
 
 
-@pytest.mark.parametrize("a,b,sobra", [(V, V, [(R, 70.0)]), (R, R, [(R, 60.0), (R, 70.0)]), ("", R, [(R, 60.0), (R, 70.0)])])
-def test_aggregate_preco_diferente_sem_updated_nao_sai_limpo(monkeypatch, tmp_path, a, b, sobra):
-    assert _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)]) == sobra
+@pytest.mark.parametrize("a,b", [(V, V), (R, R), ("", R)])
+def test_aggregate_preco_diferente_sem_updated_nao_sai_limpo(monkeypatch, tmp_path, a, b):
+    assert _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)]) == [(R, 60.0), (R, 70.0)]
 
 
 def test_aggregate_nao_mistura_versoes_diferentes(monkeypatch, tmp_path):
@@ -256,23 +256,23 @@ def _verde(cell):
 def test_consolidado_tira_oferta_a_conferir_do_top_10(monkeypatch, tmp_path):
     ok = dict(name="Confirmada", margin_pct=0.40)
     outra = _linha("", 60.0, match_reason="", name="Sem versão", margin_pct=0.45)
-    _agrega(monkeypatch, tmp_path, [_linha(V, 70.0, **ok)], [_linha(V, 70.0, **ok), outra])
+    _agrega(monkeypatch, tmp_path, [_linha(V, 70.0, **ok), outra], [_linha(V, 70.0, **ok), outra])
     full = tmp_path / "full.xlsx"
     dados, top10 = _resumo(full)
     assert top10 == ["Confirmada"]
-    assert (dados["Deals Found (clean)"], dados["🔎 Variante TCG a validar"]) == (1, 1)
+    assert (dados["Deals Found (clean)"], dados["A conferir"]) == (1, 1)
     # a oferta não some: segue nas abas de linhas, com o motivo
-    for aba in ("🔥 Deals", "All EN Cards"):
+    for aba in ("A conferir", "All EN Cards"):
         rows = list(load_workbook(full)[aba].iter_rows(values_only=True))
         col = {h: i for i, h in enumerate(rows[0])}
         linha, = [r for r in rows[1:] if r[col["Card Name"]] == "Sem versão"]
         assert linha[col["Match Status"]] == R and linha[col["Match Reason"]]
     md = _summary(full, tmp_path)
-    assert "**Deals (≥30%):** 2 | **Limpos (preço real):** 1 |" in md
+    assert "**Deals (≥30%):** 1 | **Limpos (preço real):** 1 |" in md
 
 
-@pytest.mark.parametrize("status", [V, ""])
-def test_top_10_mantem_confirmada_e_planilha_sem_status(tmp_path, status):
+@pytest.mark.parametrize("status", [V])
+def test_top_10_mantem_confirmada(tmp_path, status):
     path = tmp_path / "x.xlsx"
     generate_xlsx([_linha(status, margin_pct=0.55)], str(path), 0.30)
     dados, top10 = _resumo(path)
@@ -316,6 +316,11 @@ def test_revalidate_separa_oferta_a_conferir_e_pagina_que_nao_abriu(monkeypatch,
     assert sorted(nomes["🔎 A conferir"]) == ["Caiu", "Conferir"]
     resumo = dict(wb["Summary"].iter_rows(values_only=True))
     assert (resumo["Deals limpos"], resumo["Deals a conferir"]) == (1, 2)
+    for aba in ("🔎 A conferir", "All EN Cards"):
+        cab, *linhas = wb[aba].iter_rows(values_only=True)
+        for r in linhas:
+            if r[0] in ("Conferir", "Caiu"):
+                assert r[cab.index("Margem venda %")] is None and r[cab.index("Diff (R$)")] is None, (aba, r)
 
 
 # ── página do meio sem preço: as seguintes ainda são lidas (2026-12-24) ──

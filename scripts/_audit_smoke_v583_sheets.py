@@ -1,4 +1,4 @@
-"""Detalha sheets do smoke v5.8.3: 🔥 Deals vs 🚨 Validate Manually."""
+"""Detalha sheets de um smoke: 🔥 Deals vs A conferir."""
 import sys, io
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
 import openpyxl
@@ -7,7 +7,7 @@ import sys as _sys
 path = _sys.argv[1] if len(_sys.argv) > 1 else r'C:\Users\mathe\Downloads\myp_smoke_v583.xlsx'
 wb = openpyxl.load_workbook(path, read_only=True)
 
-for sheet_name in ['🔥 Deals', '🚨 Validate Manually', '🚨 TCG Suspect']:
+for sheet_name in ['🔥 Deals', 'A conferir']:
     if sheet_name not in wb.sheetnames:
         continue
     ws = wb[sheet_name]

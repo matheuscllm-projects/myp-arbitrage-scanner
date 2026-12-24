@@ -1155,7 +1155,7 @@ class MYPDbzScraper(MYPScraper):
                     self.semref.append(result)
                     continue
                 self.dbz_cards.append(result)
-                if margem_passa(result.margin_pct, self.margin_threshold):
+                if margem_passa(result.margin_pct, self.margin_threshold) and not card_doubts(result):
                     log.info(f"  🔥 DEAL: {result.name} | "
                              f"MYP R${result.myp_lowest_en_nm:,.2f} | "
                              f"TCG R${result.tcg_brl:,.2f} | "
@@ -1165,7 +1165,7 @@ class MYPDbzScraper(MYPScraper):
                 self._save_dbz_checkpoint(checkpoint_path, done)
 
         deals = [c for c in self.dbz_cards
-                 if margem_passa(c.margin_pct, self.margin_threshold)]
+                 if margem_passa(c.margin_pct, self.margin_threshold) and not card_doubts(c)]
         log.info("\n" + "═" * 60)
         log.info(f"  Produtos escaneados: {self._stats['products_scanned']}")
         log.info(f"  Cards EN NM ≥ piso: {len(self.dbz_cards) + len(self.semref)}")
@@ -1187,6 +1187,15 @@ class MYPDbzScraper(MYPScraper):
         return self.dbz_cards, self.semref
 
 
+def card_doubts(c) -> list[str]:
+    """Motivos que tiram a oferta do cálculo (a regra mora em `myp_dbz_summary.row_flags`)."""
+    from myp_dbz_summary import row_flags
+    return row_flags({
+        "⚠️ Possível Lixo": c.flag_lixo, "⚠️ Ref Volátil": c.flag_ref_volatil, "⚠️ 1 Seller": c.single_en_seller_risk,
+        "TCG Low US$": c.tcg_low_usd, "TCG US$": c.tcg_usd,
+        "⚠️ EN Trunc": "⚠️ SEM PREÇO" if c.en_unread else "⚠️ MAYBE" if c.en_truncation_risk else ""})
+
+
 # ══════════════════════════════════════════════════════════════════════
 # XLSX
 # ══════════════════════════════════════════════════════════════════════
@@ -1197,6 +1206,7 @@ DBZ_HEADERS = [
     "TCG Source", "Subtipo", COL_MARGEM, "Diff (R$)", "NM Sellers",
     "⚠️ EN Trunc", "⚠️ 1 Seller", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
     "Join", "URL", "Updated", "TCG URL", COL_ROI,
+    "A conferir", "Régua",
 ]
 SEMREF_HEADERS = [
     "Card Name", "EN Name", "Código", "Edition", "Seção",
@@ -1241,8 +1251,10 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
                    10, 10, 10, 12, 12, 26, 55, 16, 55, 14])
     margin_col = DBZ_HEADERS.index(COL_MARGEM) + 1
     roi_col = DBZ_HEADERS.index(COL_ROI) + 1
-    for row, c in enumerate(
-            sorted(cards, key=lambda x: -(x.margin_pct or -999)), start=2):
+    duvidas = {id(c): card_doubts(c) for c in cards}
+    a_conferir = [c for c in cards if duvidas[id(c)]]          # ordem da coleta
+    certas = sorted((c for c in cards if not duvidas[id(c)]), key=lambda x: -(x.margin_pct or -999))
+    for row, c in enumerate(certas + a_conferir, start=2):
         vals = [
             c.name, c.en_name, c.code, c.edition,
             SECTION_LABELS.get(c.section, c.section), c.rarity,
@@ -1256,6 +1268,13 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
             c.join_via, c.product_url, c.last_updated, c.tcg_url,
             c.roi_pct,
         ]
+        motivos = duvidas[id(c)]
+        if motivos:   # fora do cálculo: sem margem, ROI nem diferença
+            for nome in (COL_MARGEM, COL_ROI, "Diff (R$)"):
+                vals[DBZ_HEADERS.index(nome)] = None
+        vals.append("; ".join(motivos))
+        vals.append("" if motivos or c.margin_pct is None or margem_passa(c.margin_pct, threshold)
+                    else f"margem abaixo do corte de {threshold:.0%}")
         for col, v in enumerate(vals, 1):
             cell = ws.cell(row=row, column=col, value=v)
             cell.font = normal
@@ -1263,12 +1282,19 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
                 cell.number_format = "0.00%"   # informativo
             if col == margin_col and v is not None:
                 cell.number_format = "0.00%"
-                if c.en_unread:
-                    pass   # "SEM PREÇO": a margem pode ser falsa, sem cor
-                elif margem_passa(v, 0.50):
+                if margem_passa(v, 0.50):
                     cell.fill = green_fill
                 elif margem_passa(v, threshold):
                     cell.fill = yellow_fill
+
+    # ── A conferir ── as mesmas linhas, numa aba só delas
+    ws_conf = wb.create_sheet("A conferir")
+    write_headers(ws_conf, DBZ_HEADERS, [ws.column_dimensions[get_column_letter(i)].width
+                                       for i in range(1, len(DBZ_HEADERS) + 1)])
+    for i, linha in enumerate(ws.iter_rows(min_row=2 + len(certas), max_row=1 + len(cards),
+                                           values_only=True) if a_conferir else (), start=2):
+        for col, v in enumerate(linha, 1):
+            ws_conf.cell(row=i, column=col, value=v).font = normal
 
     # ── Sem Ref TCG ──
     ws2 = wb.create_sheet("Sem Ref TCG")
@@ -1282,7 +1308,7 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
 
     # ── Summary ──
     ws3 = wb.create_sheet("Summary")
-    deals = [c for c in cards if margem_passa(c.margin_pct, threshold)]
+    deals = [c for c in certas if margem_passa(c.margin_pct, threshold)]
     pairs = [
         ("Scanner", f"myp_dbz_scanner {DBZ_VERSION} (Dragon Ball)"),
         ("Scan Date", datetime.now().strftime("%Y-%m-%d %H:%M")),
@@ -1293,6 +1319,7 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
         ("Total EN Cards", len(cards)),
         ("Sem Ref TCG", len(semref)),
         ("Deals Found", len(deals)),
+        ("A conferir", len(a_conferir)),
     ]
     for k, v in list((stats or {}).items()):
         if k.startswith("dbz_") or k in (

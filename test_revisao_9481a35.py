@@ -16,7 +16,7 @@ def _l(status, preco=60.0, lido="", **kw):
 
 @pytest.mark.parametrize("chunks", [
     [[_l(R)], [_l(V)]], [[_l(V)], [_l(R)]], [[_l("")], [_l(V)]], [[_l(R), _l(V)]],
-    [[_l(R, lido=DEPOIS)], [_l(V, lido=ANTES)]]])
+    [[_l(V, lido=DEPOIS)], [_l(R, lido=ANTES)]]])
 def test_mesma_oferta_e_mesmo_preco_sai_uma_e_vale_a_confirmada(monkeypatch, tmp_path, chunks):
     assert _agrega(monkeypatch, tmp_path, *chunks) == [(V, 60.0)]
 
@@ -29,14 +29,14 @@ def test_preco_diferente_vale_a_leitura_mais_nova(monkeypatch, tmp_path, velha, 
 
 
 @pytest.mark.parametrize("a_lido,b_lido", [("", ""), (ANTES, ANTES), (ANTES, ""), ("", DEPOIS), ("ontem", DEPOIS)])
-def test_sem_ordem_fica_a_linha_a_conferir(monkeypatch, tmp_path, a_lido, b_lido):
-    assert _agrega(monkeypatch, tmp_path, [_l(V, 60.0, a_lido)], [_l(R, 70.0, b_lido)]) == [(R, 70.0)]
-    assert _agrega(monkeypatch, tmp_path, [_l(R, 60.0, a_lido)], [_l(V, 70.0, b_lido)]) == [(R, 60.0)]
-    assert _agrega(monkeypatch, tmp_path, [_l(V, 60.0, a_lido)], [_l(V, 70.0, b_lido)]) == [(R, 70.0)]
+def test_sem_ordem_as_duas_ficam_a_conferir(monkeypatch, tmp_path, a_lido, b_lido):
+    for a, b in ((V, R), (R, V), (V, V)):
+        got = _agrega(monkeypatch, tmp_path, [_l(a, 60.0, a_lido)], [_l(b, 70.0, b_lido)])
+        assert got == [(R, 60.0), (R, 70.0)]
 
 
 def test_sem_ordem_a_linha_sem_status_tambem_sai_a_conferir(monkeypatch, tmp_path):
-    assert _agrega(monkeypatch, tmp_path, [_l(V, 60.0)], [_l("", 70.0)]) == [(R, 70.0)]
+    assert _agrega(monkeypatch, tmp_path, [_l(V, 60.0)], [_l("", 70.0)]) == [(R, 60.0), (R, 70.0)]
 
 
 def test_duas_ofertas_do_mesmo_arquivo_nao_sao_releitura(monkeypatch, tmp_path):
@@ -44,8 +44,8 @@ def test_duas_ofertas_do_mesmo_arquivo_nao_sao_releitura(monkeypatch, tmp_path):
         duas = [_l(a, 60.0, DEPOIS), _l(b, 70.0, DEPOIS)]
         assert _agrega(monkeypatch, tmp_path, duas) == sorted([(a, 60.0), (b, 70.0)])
         assert _agrega(monkeypatch, tmp_path, duas, duas) == sorted([(a, 60.0), (b, 70.0)])
-    # uma releitura que só repete uma delas, sem data, não apaga a outra
-    assert _agrega(monkeypatch, tmp_path, [_l(V, 60.0), _l(V, 70.0)], [_l(V, 60.0)]) == [(V, 60.0), (V, 70.0)]
+    # uma releitura que só repete uma delas, sem data, não apaga a outra, mas os preços já não batem
+    assert _agrega(monkeypatch, tmp_path, [_l(V, 60.0), _l(V, 70.0)], [_l(V, 60.0)]) == [(R, 60.0), (R, 70.0)]
 
 
 def test_acabamento_anunciado_diferente_sao_duas_ofertas(monkeypatch, tmp_path):

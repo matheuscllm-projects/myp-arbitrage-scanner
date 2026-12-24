@@ -129,8 +129,9 @@ python myp_summary.py results/grupoN_<AAAA-MM-DD>.xlsx --type daily -o results/g
    mão, nunca renomear/reordenar colunas, nunca dropar o link `[TCG]`.
 2. A ÚNICA moldura permitida fora do verbatim: uma linha de contexto antes
    ("Grupo N — run <id>/local, data") e, depois da tabela, notas de leitura
-   que NÃO alterem nem resumam a tabela (ex.: apontar os itens "validar").
-3. Sem recomendação de compra, todos os buckets, todos os deals, e sempre
+   que NÃO alterem nem resumam a tabela (ex.: apontar os itens "A conferir",
+   que estão fora do cálculo e não levam margem).
+3. Sem recomendação de compra, todas as seções, todos os deals, e sempre
    reportar a linha "Cobertura de preço TCG real" (real vs fallback).
 
 ## Regras que este skill NÃO muda

@@ -1102,6 +1102,18 @@ def price_signals(price_brl: float, ref_brl: float, ref_usd: float,
 # ══════════════════════════════════════════════════════════════════════
 # SCRAPER
 # ══════════════════════════════════════════════════════════════════════
+def card_doubts(card) -> list:
+    """Motivos que tiram a oferta do cálculo (a regra mora em `myp_summary.doubt_reasons`)."""
+    from myp_summary import doubt_reasons   # tardio: myp_summary importa este módulo
+    return doubt_reasons({
+        "Card Name": card.name, "Rarity": card.rarity, "TCG Source": card.tcg_source,
+        "TCG US$": card.tcg_real_usd, "TCG Player (R$)": card.tcg_player_price, "TCG Low US$": card.tcg_low_usd,
+        "⚠️ EN Trunc": card.en_truncation_risk, "⚠️ TCG Suspect": card.tcg_suspect,
+        "⚠️ Single Seller": card.single_en_seller_risk, "⚠️ Possível Lixo": card.flag_lixo,
+        "⚠️ COLLECTOR#": card.oversized_collector_risk, "⚠️ Ref Volátil": card.flag_ref_volatil, "Match Status": card.match_status,
+        "Match Reason": card.match_reason})
+
+
 class MYPScraper:
     def __init__(
         self,
@@ -3047,6 +3059,8 @@ class MYPScraper:
                 for extra in extras:
                     extra.edition_url = ed["url"]
                     self.cards.append(extra)
+                    if card_doubts(extra):
+                        continue
                     log.info(f"  🔥 DEAL (outro acabamento: {extra.tcg_finish}): "
                              f"{extra.name} | EN NM: R${extra.myp_lowest_en_nm:,.2f} | "
                              f"TCG: R${extra.tcg_player_price:,.2f}")
@@ -3061,7 +3075,7 @@ class MYPScraper:
                 if checkpoint_path and (j == 0 or (j + 1) % 10 == 0):
                     self._save_checkpoint(checkpoint_path, done_editions)
 
-                if margem_passa(card.margin_pct, self.margin_threshold):
+                if margem_passa(card.margin_pct, self.margin_threshold) and not card_doubts(card):
                     log.info(
                         f"  🔥 DEAL: {card.name} | "
                         f"EN NM lowest: R${card.myp_lowest_en_nm:,.2f} | "
@@ -3085,7 +3099,8 @@ class MYPScraper:
                 self._save_checkpoint(checkpoint_path, done_editions)
 
         # Summary
-        deals = [c for c in self.cards if margem_passa(c.margin_pct, self.margin_threshold)]
+        deals = [c for c in self.cards
+                 if margem_passa(c.margin_pct, self.margin_threshold) and not card_doubts(c)]
         log.info("\n" + "═" * 60)
         log.info(f"  Pages fetched: {self._stats['pages_fetched']}")
         log.info(f"  Products scanned: {self._stats['products_scanned']}")
@@ -3216,9 +3231,11 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
         COL_ROI,   # informativo; no fim p/ não deslocar as colunas por posição
         # Sinais contra oferta falsa (mesmos nomes de coluna do DBZ/OP).
         "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
+        "A conferir",   # motivo que tira a linha do cálculo; vazio = entra
+        "Régua",        # certa, mas abaixo do corte de compra: fica fora de Deals e Top 50
     ]
     widths = [38, 32, 16, 16, 16, 12, 14, 17, 11, 13, 10, 11, 14, 14, 14, 55, 16, 55,
-              14, 16, 14, 40, 13, 70, 14, 12, 14, 14]
+              14, 16, 14, 40, 13, 70, 14, 12, 14, 14, 70, 34]
     PRICE_COLS = {4, 5, 8, 10}      # MYP EN NM, TCG Player, Last Sale, Diff
     MYP_PRICE_COL = 4               # v5.8.8: hyperlink → página produto MYP
     TCG_PRICE_COL = 5               # v5.8.8: hyperlink → busca TCGplayer por nome
@@ -3278,21 +3295,28 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
         # suspeita). v5.15: ambas as rotas reais saem rotuladas `real (<fonte>)`.
         _REAL_SOURCES = {"pokemontcg.io": "real (pokemontcg.io)", "tcgcsv": "real (tcgcsv)"}
         tcg_source_label = _REAL_SOURCES.get(card.tcg_source, "fallback (.estat-tcg)")
+        motivos = duvidas[id(card)]
+        margem, roi_linha = (None, None) if motivos else (card.margin_pct, card.roi_pct)
+        if motivos:
+            diff = None
         vals = [
             card.name, card.edition, card.rarity,
             card.myp_lowest_en_nm, card.tcg_player_price, card.tcg_real_usd,
             tcg_source_label,
             card.myp_last_sale_brl,
-            card.margin_pct, diff, card.en_nm_sellers,
+            margem, diff, card.en_nm_sellers,
             trunc_flag, suspect_flag, single_flag, collector_flag,
             card.product_url, card.last_updated,
             tcg_link or "",  # v5.11.2: "TCG URL" texto plano (mesmo link do hyperlink)
             card.myp_finish, card.tcg_finish, card.tcg_product_id,
             card.tcg_product_name, card.match_status, card.match_reason,
-            card.roi_pct,
+            roi_linha,
             card.tcg_low_usd,
             "⚠️ LIXO?" if card.flag_lixo else "",
             "⚠️ VOLÁTIL" if card.flag_ref_volatil else "",
+            "; ".join(motivos),
+            "" if motivos or margem is None or margem_passa(margem, threshold)
+            else f"margem abaixo do corte de {threshold:.0%}",
         ]
         USD_COL = 6  # v5.11.1: "TCG US$" — formato USD, não BRL
         for col, v in enumerate(vals, 1):
@@ -3315,9 +3339,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
                 # is "Margem venda %" — value is stored as fraction (e.g. 0.483)
                 # so format must render as percentage to match semantics.
                 c.number_format = '0.00%'
-                if card.match_status == "REVIEW" or card.tcg_source not in _REAL_SOURCES:
-                    pass   # a conferir ou referência só do MYP: a margem pode ser falsa, sem cor
-                elif margem_passa(v, 0.50):
+                if margem_passa(v, 0.50):
                     c.font = bold_green
                     c.fill = green_fill
                 elif margem_passa(v, threshold):
@@ -3351,40 +3373,22 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
                 c.fill = green_fill if card.match_status == "VERIFIED" else yellow_fill
                 c.alignment = Alignment(horizontal="center")
 
+    # Na dúvida, a oferta sai do cálculo (dono, 24/12/2026): só as certas entram em
+    # Deals, Top 50, Top 10 e totais; as outras ficam na aba "A conferir", sem margem.
+    duvidas = {id(c): card_doubts(c) for c in cards}
+    certas = sorted([c for c in cards if not duvidas[id(c)]],
+                    key=lambda x: x.margin_pct or -999, reverse=True)
+    a_conferir = [c for c in cards if duvidas[id(c)]]          # ordem da coleta
+
     # ── Sheet 1: Deals ──
-    # v5.8 (2026-05-16): exclui cards com tcg_suspect (TCG declarado >10x última
-    # venda real). Jirachi PR-SM_SM161 era #1 a 1400% com TCG=R$1499 fictício;
-    # ratio 75x da última venda. Suspects ainda aparecem em `All EN Cards` e na
-    # sheet dedicada `🚨 TCG Suspect` pra inspeção.
     ws1 = wb.active
     ws1.title = "🔥 Deals"
     write_headers(ws1)
 
-    # v5.8.3 (2026-05-18): excluía single_en_seller_risk de Deals.
-    # v5.8.4 (2026-05-19): refinamento — single-seller SOZINHO mantém em
-    # Deals (com coluna visual `⚠️ 1 SELLER`). Só vira Validate-Manually se
-    # acompanhado de tcg_suspect OU en_truncation_risk.
-    # v5.8.5 (2026-05-19): oversized_collector_risk segue mesma lógica:
-    # sozinho mantém em Deals (coluna `⚠️ COLLECTOR#`), combinado com
-    # single_en_seller_risk escala pra Validate Manually (ambos sinais
-    # complementares — variant + idioma duvidoso = JP-mislabeled-as-EN).
-    def _combined_single_seller_risk(c) -> bool:
-        return c.single_en_seller_risk and (
-            c.tcg_suspect
-            or c.en_truncation_risk
-            or c.oversized_collector_risk
-        )
-    deals = sorted(
-        [c for c in cards
-         if margem_passa(c.margin_pct, threshold)
-         and not c.tcg_suspect
-         and not _combined_single_seller_risk(c)],
-        key=lambda x: x.margin_pct or 0, reverse=True,
-    )
+    deals = [c for c in certas if margem_passa(c.margin_pct, threshold)]
     for i, card in enumerate(deals, 2):
         write_card_row(ws1, i, card)
-        if (margem_passa(card.margin_pct, 0.50) and card.match_status != "REVIEW"
-                and card.tcg_source in ("pokemontcg.io", "tcgcsv")):
+        if margem_passa(card.margin_pct, 0.50):
             for col in range(1, 4):
                 ws1.cell(row=i, column=col).fill = green_fill
 
@@ -3393,60 +3397,25 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     # ── Sheet 2: All EN Cards ──
     ws2 = wb.create_sheet("All EN Cards")
     write_headers(ws2)
-    all_sorted = sorted(cards, key=lambda x: x.margin_pct or -999, reverse=True)
+    all_sorted = certas + a_conferir
     for i, card in enumerate(all_sorted, 2):
         write_card_row(ws2, i, card)
 
-    # ── Sheet 3: Top 50 by Margin (visual review pool) ──
-    # Operador inspeciona visualmente pra decidir se é chase (pokémon
-    # icônico, arte bonita, etc.) — não filtra por threshold.
-    # v5.4 M3: filtra None-margin antes de slice (evita padding visual em
-    # runs com <50 cards válidos).
+    # ── Sheet 3: Top 50 by Margin — só o que passa na régua de compra.
     ws_top = wb.create_sheet("🏆 Top 50 Margin")
     write_headers(ws_top)
-    top50 = [c for c in all_sorted if c.margin_pct is not None][:50]
+    top50 = deals[:50]
     for i, card in enumerate(top50, 2):
         write_card_row(ws_top, i, card)
     ws_top.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(len(top50)+1, 2)}"
 
-    # ── Sheet 4: 🚨 Validate Manually ──
-    # Inclui cards com qualquer flag de risco de detecção:
-    #   - en_truncation_risk (2026-05-12 v5.3): seller table no cap sem EN visível
-    #   - single_en_seller_risk (v5.8.3 2026-05-18): 1 seller EN → possível mislabeling
-    #   - v5.8.5 (2026-05-19): oversized_collector_risk SOZINHO permanece em Deals,
-    #     mas combinado com single_en_seller_risk aparece aqui (variant +
-    #     idioma duvidoso = JP-mislabeled-as-EN). Mantém escopo enxuto.
-    #   - deals com sinal de oferta falsa (possível lixo / referência volátil)
-    ws_val = wb.create_sheet("🚨 Validate Manually")
-    write_headers(ws_val)
-    validate = sorted(
-        [c for c in cards
-         if c.en_truncation_risk
-         or c.single_en_seller_risk
-         or ((c.flag_lixo or c.flag_ref_volatil)
-             and margem_passa(c.margin_pct, threshold))
-         or (c.oversized_collector_risk and c.single_en_seller_risk)],
-        key=lambda x: x.margin_pct or -999, reverse=True,
-    )
-    for i, card in enumerate(validate, 2):
-        write_card_row(ws_val, i, card)
-    if validate:
-        ws_val.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(validate)+1}"
-
-    # ── Sheet 5: 🚨 TCG Suspect (v5.8) ──
-    # Cards com TCG declarado >10x última venda real do MYP — provável bug do
-    # campo .estat-tcg (caso Jirachi PR-SM_SM161). Excluídos de `🔥 Deals` mas
-    # exibidos aqui pra inspeção manual antes de descartar definitivamente.
-    ws_susp = wb.create_sheet("🚨 TCG Suspect")
-    write_headers(ws_susp)
-    suspects = sorted(
-        [c for c in cards if c.tcg_suspect],
-        key=lambda x: x.margin_pct or -999, reverse=True,
-    )
-    for i, card in enumerate(suspects, 2):
-        write_card_row(ws_susp, i, card)
-    if suspects:
-        ws_susp.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(suspects)+1}"
+    # ── Sheet 4: A conferir ── os dois preços, os dois links e o motivo; sem margem.
+    ws_conf = wb.create_sheet("A conferir")
+    write_headers(ws_conf)
+    for i, card in enumerate(a_conferir, 2):
+        write_card_row(ws_conf, i, card)
+    if a_conferir:
+        ws_conf.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(a_conferir)+1}"
 
     # ── Sheet 6: Summary ──
     ws3 = wb.create_sheet("Summary")
@@ -3463,24 +3432,20 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=5, column=2, value="English (EN)").font = normal
     ws3.cell(row=6, column=1, value="Total EN Cards").font = label_font
     ws3.cell(row=6, column=2, value=len(cards)).font = normal
-    # Limpos pela mesma regra da entrega, lida da linha que ela vai ler;
-    # os demais seguem na aba 🔥 Deals com o motivo.
-    from myp_summary import is_clean   # tardio: myp_summary importa este módulo
-    linhas = ws1.iter_rows(min_row=2, values_only=True)   # uma passada: ws1[i] relê a aba toda
-    clean = [d for d, row in zip(deals, linhas) if is_clean(dict(zip(headers, row)))]
+    from myp_summary import count_by_reason   # tardio: myp_summary importa este módulo
     ws3.cell(row=7, column=1, value="Deals Found (clean)").font = label_font
-    ws3.cell(row=7, column=2, value=len(clean)).font = bold_green
-    # v5.8: surface TCG suspects + truncation risks no Summary
-    ws3.cell(row=8, column=1, value="🚨 TCG Suspects").font = label_font
-    ws3.cell(row=8, column=2, value=len(suspects)).font = normal
-    # v5.20: deals ≥threshold cuja variante/acabamento TCG não teve match único
-    # (Match Status = REVIEW; referência conservadora — validar manualmente).
-    review_deals = [c for c in deals if c.match_status == "REVIEW"]
-    ws3.cell(row=9, column=1, value="🔎 Variante TCG a validar").font = label_font
-    ws3.cell(row=9, column=2, value=len(review_deals)).font = normal
+    ws3.cell(row=7, column=2, value=len(deals)).font = bold_green
+    ws3.cell(row=8, column=1, value="A conferir").font = label_font
+    ws3.cell(row=8, column=2, value=len(a_conferir)).font = normal
+    ws3.column_dimensions['D'].width = 60
+    ws3.cell(row=1, column=4, value="A conferir por motivo").font = label_font
+    contagem = count_by_reason("; ".join(duvidas[id(c)]) for c in a_conferir)
+    for i, (motivo, n) in enumerate(contagem.most_common(), 2):
+        ws3.cell(row=i, column=4, value=motivo).font = normal
+        ws3.cell(row=i, column=5, value=n).font = normal
 
     ws3.cell(row=10, column=1, value="Top 10 Deals:").font = Font(bold=True, size=12, name="Arial")
-    for i, d in enumerate(clean[:10], 11):
+    for i, d in enumerate(deals[:10], 11):
         ws3.cell(row=i, column=1, value=d.name).font = normal
         margin_cell = ws3.cell(row=i, column=2, value=f"{d.margin_pct*100:.1f}% — R${d.margin_brl:,.2f}")
         margin_cell.font = bold_green

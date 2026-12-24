@@ -53,6 +53,7 @@ V520_MATCH_COLUMNS = [
     "Match Status", "Match Reason",
     "ROI aquisição %",   # informativo, no fim (não desloca colunas por posição)
     "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",   # sinais de oferta falsa
+    "A conferir", "Régua",
 ]
 
 # NOTE (v5.8.8, 2026-05-29): PT_CONDITION_MARKERS / EN_CONDITION_MARKERS foram
@@ -115,6 +116,7 @@ def make_clean_deal():
         tcg_player_price=200.00,
         myp_last_sale_brl=180.00,
         tcg_suspect=False,
+        tcg_source="tcgcsv", match_status="VERIFIED",
         margin_pct=0.6,
         margin_brl=120.00,
         en_nm_sellers=4,
@@ -133,6 +135,7 @@ def make_borderline_deal():
         tcg_player_price=950.00,
         myp_last_sale_brl=100.00,
         tcg_suspect=False,
+        tcg_source="tcgcsv", match_status="VERIFIED",
         margin_pct=0.9474,
         margin_brl=900.00,
         en_nm_sellers=2,
@@ -149,7 +152,7 @@ def find_card_in_sheet(ws, name_substring):
 
 
 def test_xlsx_end_to_end():
-    """H2 + surfacing: Jirachi NÃO em 🔥 Deals, ESTÁ em 🚨 TCG Suspect."""
+    """H2 + surfacing: Jirachi NÃO em 🔥 Deals, ESTÁ em A conferir."""
     jirachi = make_jirachi()
     clean = make_clean_deal()
     borderline = make_borderline_deal()
@@ -162,20 +165,19 @@ def test_xlsx_end_to_end():
     wb = load_workbook(out)
     print(f"  Sheets: {wb.sheetnames}")
 
-    # Assert 1: 🚨 TCG Suspect existe
-    assert "🚨 TCG Suspect" in wb.sheetnames, "Sheet '🚨 TCG Suspect' ausente"
+    # Assert 1: aba "A conferir" existe
+    assert "A conferir" in wb.sheetnames, "Sheet 'A conferir' ausente"
 
     # Assert 2: Jirachi NÃO em Deals
     ws_deals = wb["🔥 Deals"]
     jirachi_row = find_card_in_sheet(ws_deals, "Jirachi")
     assert jirachi_row is None, f"BUG: Jirachi vazou para 🔥 Deals: {jirachi_row}"
 
-    # Assert 3: Jirachi ESTÁ em Suspect
-    ws_susp = wb["🚨 TCG Suspect"]
+    # Assert 3: Jirachi ESTÁ em A conferir, sem margem
+    ws_susp = wb["A conferir"]
     jirachi_susp = find_card_in_sheet(ws_susp, "Jirachi")
-    assert jirachi_susp is not None, "BUG: Jirachi não apareceu em 🚨 TCG Suspect"
-    # v5.11.1: coluna "TCG US$" inserida em idx 5 → last_sale agora idx 6.
-    print(f"  Jirachi row em Suspect: name={jirachi_susp[0]!r}, last_sale={jirachi_susp[6]}")
+    assert jirachi_susp is not None, "BUG: Jirachi não apareceu em A conferir"
+    assert jirachi_susp[8] is None, jirachi_susp
 
     # Assert 4: clean deal está em Deals
     clean_row = find_card_in_sheet(ws_deals, "Charizard")
@@ -197,9 +199,9 @@ def test_xlsx_end_to_end():
     for row in ws_sum.iter_rows(values_only=True):
         summary_text.append([str(c) if c else "" for c in row])
     flat = "\n".join("|".join(r) for r in summary_text)
-    assert "TCG Suspects" in flat, "Summary não menciona TCG Suspects"
+    assert "TCG suspeito" in flat, "Summary não conta o motivo TCG suspeito"
     assert "Deals Found (clean)" in flat, "Summary não menciona 'Deals Found (clean)'"
-    print(f"  Summary contém TCG Suspects ✓")
+    print(f"  Summary conta o TCG suspeito ✓")
 
     # Cleanup
     Path(out).unlink()
@@ -268,7 +270,8 @@ def test_price_cell_hyperlinks():
         margin_pct=0.3023,
         margin_brl=130.0,
         en_nm_sellers=3,
-        en_truncation_risk=True,     # → Validate Manually
+        en_truncation_risk=True,     # → A conferir
+        tcg_source="tcgcsv", match_status="VERIFIED",
         last_updated="2026-05-29 12:00",
     )
     # v5.8.9: card cuja edition É mapeada → hyperlink DIRETO pokemontcg.io.
@@ -284,6 +287,7 @@ def test_price_cell_hyperlinks():
         margin_pct=0.50,
         margin_brl=120.0,
         en_nm_sellers=5,
+        tcg_source="tcgcsv", match_status="VERIFIED",
         last_updated="2026-05-29 12:00",
     )
     cards = [clean, border, jirachi, trunc, direct]
@@ -295,7 +299,7 @@ def test_price_cell_hyperlinks():
 
     card_sheets = [
         "🔥 Deals", "All EN Cards", "🏆 Top 50 Margin",
-        "🚨 Validate Manually", "🚨 TCG Suspect",
+        "A conferir",
     ]
     checked = 0
     for sname in card_sheets:
@@ -1525,7 +1529,7 @@ def _tcgcsv_deal(name, myp, tcg_brl, usd, rarity="Double Rare"):
     return CardData(
         name=name, edition="Stellar Crown", rarity=rarity,
         product_url=f"https://myp/{name}", myp_lowest_en_nm=myp,
-        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="tcgcsv",
+        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="tcgcsv", match_status="VERIFIED",
         myp_last_sale_brl=myp, margin_pct=(tcg_brl - myp) / tcg_brl,
         margin_brl=tcg_brl - myp, en_nm_sellers=3, last_updated="2026-06-20",
     )
@@ -1835,7 +1839,7 @@ def test_summary_coverage_real_universe_with_zero_deals():
             name=name, edition=ed, rarity="Ultra Rara",
             product_url=f"https://myp/{name}", myp_lowest_en_nm=myp,
             tcg_player_price=myp * 1.05,   # margem ~5% → NÃO é deal ≥30%
-            tcg_real_usd=usd, tcg_source="pokemontcg.io",
+            tcg_real_usd=usd, tcg_source="pokemontcg.io", match_status="VERIFIED",
             myp_last_sale_brl=myp, margin_pct=0.0476, margin_brl=myp * 0.05,
             en_nm_sellers=3, last_updated="2026-06-20",
         )
@@ -1966,7 +1970,7 @@ def _real_deal(name, myp, tcg_brl, usd, rarity="Ultra Rara"):
     return CardData(
         name=name, edition="Surging Sparks", rarity=rarity,
         product_url=f"https://myp/{name}", myp_lowest_en_nm=myp,
-        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="pokemontcg.io",
+        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="pokemontcg.io", match_status="VERIFIED",
         myp_last_sale_brl=myp, margin_pct=(tcg_brl - myp) / tcg_brl,
         margin_brl=tcg_brl - myp, en_nm_sellers=3, last_updated="2026-06-20",
     )
@@ -1991,8 +1995,8 @@ def test_summary_fallback_deal_not_in_clean():
     assert rc == 0, f"build_markdown retornou {rc}"
     text = Path(md).read_text(encoding="utf-8")
     sec = _section_of(text, "Darumaka")
-    assert sec is not None and "FALLBACK" in sec, \
-        f"Darumaka (fallback) devia estar no balde FALLBACK, está em: {sec!r}\n{text[:900]}"
+    assert sec is not None and "A conferir" in sec, \
+        f"Darumaka (fallback) devia estar em A conferir, está em: {sec!r}\n{text[:900]}"
     assert "limpos" not in (sec or "").lower(), \
         f"BUG: fallback inflado vazou pro balde limpo: {sec!r}"
     Path(xlsx).unlink(); Path(md).unlink()
@@ -2044,9 +2048,9 @@ def test_summary_ci_all_fallback_zero_clean():
     assert "Nenhum deal limpo nesta run" in clean_block, \
         f"CI all-fallback devia dar 0 deals limpos:\n{clean_block[:600]}"
     # Os 2 fallbacks listados no balde dedicado:
-    assert "FALLBACK `.estat-tcg`" in text, "balde fallback ausente"
-    assert _section_of(text, "Charizard ex") and "FALLBACK" in _section_of(text, "Charizard ex")
-    assert _section_of(text, "Mewtwo ex") and "FALLBACK" in _section_of(text, "Mewtwo ex")
+    assert "preço de reserva do MYP" in text, "motivo da reserva ausente"
+    assert "A conferir" in _section_of(text, "Charizard ex")
+    assert "A conferir" in _section_of(text, "Mewtwo ex")
     Path(xlsx).unlink(); Path(md).unlink()
     print("  ci-all-fallback: 0 limpos + 2 no balde fallback ✓")
 
@@ -2069,7 +2073,7 @@ def test_summary_mix_real_and_fallback_deals():
     text = Path(md).read_text(encoding="utf-8")
     assert "limpos" in (_section_of(text, "Iron Hands ex") or "").lower(), \
         "deal real devia estar no balde limpo"
-    assert "FALLBACK" in (_section_of(text, "Roaring Moon") or ""), \
+    assert "A conferir" in (_section_of(text, "Roaring Moon") or ""), \
         "deal fallback devia estar no balde fallback"
     Path(xlsx).unlink(); Path(md).unlink()
     print("  mix: real→limpo, fallback→fallback ✓")
@@ -2095,7 +2099,7 @@ def test_summary_fallback_gate_old_xlsx():
     text = Path(md).read_text(encoding="utf-8")
     assert "limpos" in (_section_of(text, "Iron Hands ex") or "").lower(), \
         "deal real (com USD) devia ficar limpo mesmo em XLSX antigo"
-    assert "FALLBACK" in (_section_of(text, "Roaring Moon") or ""), \
+    assert "A conferir" in (_section_of(text, "Roaring Moon") or ""), \
         "deal fallback (sem USD) devia ir pro balde fallback em XLSX antigo"
     Path(xlsx).unlink(); Path(md).unlink()
     print("  fallback-gate (XLSX antigo): real→limpo, sem-USD→fallback ✓")
@@ -2413,12 +2417,9 @@ def test_summary_dual_flag_deal_single_bucket():
     assert rc == 0, f"build_markdown retornou {rc}"
     text = Path(md).read_text(encoding="utf-8")
     # Dono da linha = balde TCG Suspect…
-    assert "## 🚨 TCG Suspect" in text, f"balde suspect ausente:\n{text[:800]}"
+    assert "TCG suspeito" in text, f"motivo suspect ausente:\n{text[:800]}"
     assert text.count("Dualflag ex") == 1, \
         f"deal dual-flag deve aparecer 1x (saiu {text.count('Dualflag ex')}x):\n{text}"
-    # …e o balde supranumerário fica explicitamente vazio.
-    assert "Nenhum deal com flag supranumerário" in text, \
-        f"balde supranum deveria estar vazio:\n{text[:800]}"
     Path(xlsx).unlink(); Path(md).unlink()
     print("  dual-flag (supranum+suspect): 1 balde só (suspect), sem linha dupla ✓")
 
@@ -2432,7 +2433,7 @@ def test_summary_pipe_in_name_escaped():
     piped = CardData(
         name="Pika|chu ex (055/191)", edition="Surging|Sparks", rarity="Rara",
         product_url="https://myp/pipe", myp_lowest_en_nm=80.0,
-        tcg_player_price=200.0, tcg_real_usd=40.0, tcg_source="pokemontcg.io",
+        tcg_player_price=200.0, tcg_real_usd=40.0, tcg_source="pokemontcg.io", match_status="VERIFIED",
         myp_last_sale_brl=190.0, margin_pct=0.6, margin_brl=120.0,
         en_nm_sellers=3, last_updated="2026-07-03",
     )
@@ -2858,11 +2859,11 @@ def test_summary_review_bucket_keeps_canonical_table():
         in text, "tabela canônica dos limpos mudou"
     assert "limpos" in (_section_of(text, "Venusaur ex") or "").lower()
     sec = _section_of(text, "Umbreon Master Ball")
-    assert sec is not None and "variante/acabamento TCG a validar" in sec, sec
+    assert sec is not None and "A conferir" in sec, sec
     line = next(l for l in text.splitlines() if "Umbreon Master Ball" in l and l.startswith("|"))
     assert "nenhum com o nome exato" in line, line
     assert "[oferta](" in line and "[TCG](https://www.tcgplayer.com/product/610414)" in line, line
-    assert "**🔎 Variante a validar:** 1" in text
+    assert "**A conferir (fora do cálculo):** 1" in text
     Path(xlsx).unlink(); Path(md).unlink()
     print("  summary: REVIEW em balde próprio (Motivo + 2 links); tabela limpa intacta ✓")
 

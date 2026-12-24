@@ -134,8 +134,8 @@ python myp_op_summary.py results/op_grupoN_<AAAA-MM-DD>.xlsx -o results/op_grupo
 2. A ÚNICA moldura permitida fora do verbatim: uma linha de contexto antes
    ("Grupo N — run <id>/local, data") e, depois, notas de leitura que NÃO
    alterem nem resumam a tabela.
-3. Sem recomendação de compra; todos os buckets (🟢 limpos, 🚨 REVISAR,
-   ⚠️ Sem referência, 🚨 truncation); sempre reportar a linha "Cobertura de
+3. Sem recomendação de compra; todas as seções (🟢 limpos, 🚨 REVISAR = a
+   conferir, sem margem e fora do cálculo, ⚠️ Sem referência); sempre reportar a linha "Cobertura de
    referência real".
 
 ## Regras que este skill NÃO muda

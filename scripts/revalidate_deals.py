@@ -6,9 +6,9 @@ Pra cada deal no sheet '🔥 Deals' do XLSX input:
   3. Calcula ratio. Se > 10x = tcg_suspect.
   4. Gera novo XLSX com 4 sheets de linhas:
      - 🔥 Deals Limpos (sobreviventes)
-     - 🔎 A conferir (versão em REVIEW, sem URL ou página que não abriu)
+     - 🔎 A conferir (as que o scan já deixou fora do cálculo, sem URL ou página que não abriu; sem margem)
      - 🚨 TCG Suspect (filtrados por sanity check)
-     - All EN Cards (cópia inalterada)
+     - All EN Cards (cópia; quem saiu do cálculo aqui fica sem margem)
 
 Uso:
     python scripts/revalidate_deals.py <input.xlsx> [--output <output.xlsx>]
@@ -44,6 +44,7 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from bs4 import BeautifulSoup
 
 from myp_arbitrage_scanner import MYPScraper, TCG_SUSPECT_RATIO_THRESHOLD
+from margin import COL_MARGEM, COL_ROI
 
 logging.basicConfig(
     level=logging.INFO,
@@ -151,6 +152,22 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
 
         time.sleep(delay)
 
+    # Quem já chegou "a conferir" do scan segue na lista, com o motivo que trouxe.
+    if "A conferir" in wb_in.sheetnames:
+        linhas = wb_in["A conferir"].iter_rows(values_only=True)
+        cab = list(next(linhas))
+        review += [(r, r[cab.index("A conferir")]) for r in linhas if r[name_idx]]
+
+    # Fora do cálculo não leva margem, ROI nem diferença, nem na cópia da All EN Cards.
+    fora = {tuple(r) for r, _ in review} | {tuple(r) for r, _ in suspect}
+    calculo = [i for i, h in enumerate(headers) if h in (COL_MARGEM, COL_ROI, "Diff (R$)")]
+
+    def sem_conta(r):
+        return [None if i in calculo else v for i, v in enumerate(r)]
+
+    review = [(sem_conta(r), m) for r, m in review]
+    suspect = [(sem_conta(r), res) for r, res in suspect]
+
     log.info(f"\n=== Resultado: {len(clean)} limpos | {len(review)} a conferir | {len(suspect)} suspeitos ===\n")
 
     # v5.8.6 bug #2: detect silent failure where 100% rows were skipped because
@@ -203,7 +220,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
         src = wb_in["All EN Cards"]
         ws_all = wb_out.create_sheet("All EN Cards")
         for row in src.iter_rows(values_only=True):
-            ws_all.append(row)
+            ws_all.append(sem_conta(row) if row in fora else row)
         _style_header(ws_all, headers, fill="DCE6F1")
         _apply_data_formats(ws_all, headers)
 

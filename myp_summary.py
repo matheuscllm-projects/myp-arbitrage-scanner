@@ -17,7 +17,9 @@ from chat_format import reference_price, status_banner
 from margin import COL_MARGEM, COL_ROI, margem_passa, require_new_margin
 
 import argparse
+import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -242,11 +244,55 @@ def _price_reasons(c) -> list:
     return out
 
 
+# Motivo do consolidado quando duas leituras discordam no preço e nada diz qual é a atual.
+SEM_ORDEM = "preços diferentes entre leituras, sem data para decidir"
+
+
+def doubt_reasons(c: dict) -> list:
+    """Por que a linha fica FORA do cálculo de arbitragem (vazia = entra). Lugar único
+    da dúvida; o que vem antes do ':' é o motivo contado na lista "A conferir"."""
+    out = []
+    if _is_suspect(c):
+        out.append("TCG suspeito: referência muito acima da última venda no MYP")
+    status = str(c.get("Match Status") or "").strip().upper()
+    if any(c.get(k) not in (None, "", "—") for k in ("TCG Player (R$)", "TCG US$")):
+        if not _is_real(c):
+            out.append("preço de reserva do MYP: a referência não é do TCGplayer e a versão dela não é conferida")
+        elif status not in ("VERIFIED", "REVIEW"):   # pokemontcg.io e planilha antiga não dizem a versão
+            out.append("referência sem versão confirmada: o acabamento da oferta não foi conferido")
+    if status == "REVIEW":
+        motivo = str(c.get("Match Reason") or "").strip()
+        out.append(motivo if motivo.startswith(SEM_ORDEM) else "versão a conferir: " + motivo)
+    out += _price_reasons(c)
+    if _is_rarity_mislabel(c):
+        out.append("raridade 'Comum' em carta supranumerária")
+    if c.get("⚠️ EN Trunc"):
+        out.append("lista de vendedores lida pela metade: pode haver oferta mais barata")
+    # 1 vendedor sozinho fica nas Deals (operador, v5.8.4: carta rara costuma ter um só);
+    # junto de outra dúvida ou de número acima do total do set, sai com os dois motivos.
+    if c.get("⚠️ Single Seller"):
+        if not out and c.get("⚠️ COLLECTOR#"):
+            out.append("número acima do total do set: pode ser outra versão")
+        if out:
+            out.append("só 1 vendedor em inglês: confira o idioma na oferta")
+    return out
+
+
+def doubt_text(c: dict) -> str:
+    """Coluna "A conferir" da planilha; planilha antiga sem a coluna é recalculada."""
+    if "A conferir" in c:
+        return str(c.get("A conferir") or "")
+    return "; ".join(doubt_reasons(c))
+
+
+def count_by_reason(textos) -> Counter:
+    """Uma linha conta uma vez só, pelo primeiro motivo."""
+    return Counter(re.split(r"[:(;]", t)[0].strip() for t in textos)
+
+
 def is_clean(c: dict) -> bool:
-    """Linha da planilha que pode sair como negócio limpo. Regra única: a aba
-    Summary da planilha e a entrega contam por aqui."""
-    return (not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
-            and not _is_review(c) and not _price_reasons(c))
+    """Linha da planilha que pode sair como negócio limpo."""
+    return not doubt_reasons(c)
 
 
 def build_markdown(xlsx: str, output: str, scan_type: str,
@@ -309,39 +355,11 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         deal_floor = float(str(_thr_raw).strip().rstrip("%")) / 100.0
     except (TypeError, ValueError):
         deal_floor = 0.30
-    deals = [c for c in all_cards if margem_passa(c.get(COL_MARGEM), deal_floor)]
-    deals_sorted = sorted(deals, key=lambda c: c.get(COL_MARGEM) or 0, reverse=True)
-
-    deals_clean = [c for c in deals_sorted if is_clean(c)]
-    # Versão certa, mas preço estranho. Quem também é REVIEW fica só no balde de
-    # variante, com os dois motivos (cada deal em UM balde).
-    deals_price = [
-        c for c in deals_sorted
-        if not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
-        and not _is_review(c) and _price_reasons(c)
-    ]
-    deals_review = [
-        c for c in deals_sorted
-        if not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
-        and _is_review(c)
-    ]
-    deals_fallback = [
-        c for c in deals_sorted
-        if not _is_rarity_mislabel(c) and not _is_suspect(c) and not _is_real(c)
-    ]
-    # v5.19.1: baldes "validar manualmente" mutuamente EXCLUSIVOS. Antes um deal
-    # com AS DUAS flags (rarity-mislabel E tcg_suspect) era listado em DOIS
-    # baldes — contagem dupla no stats e o operador validava a mesma linha 2x.
-    # Precedência: tcg_suspect é o sinal mais forte (o PREÇO de referência é
-    # provavelmente de outra carta → margem fake), então ele fica dono da linha;
-    # o supranumerário fica com o resto. Nenhum deal some: limpos + preço + fallback +
-    # suspect + supranum (+ review, v5.20) = todos os deals ≥threshold, cada
-    # um em UM balde.
-    deals_supranum = [c for c in deals_sorted
-                      if _is_rarity_mislabel(c) and not _is_suspect(c)]
-    deals_suspect = [c for c in deals_sorted if _is_suspect(c)]
-
-    truncations = [c for c in all_cards if c.get("⚠️ EN Trunc")]
+    # Dúvida sai da conta antes do corte: sem margem, ela sumiria calada depois dele.
+    duvidas = [c for c in all_cards if doubt_text(c)]          # ordem da coleta
+    deals_clean = sorted([c for c in all_cards
+                          if not doubt_text(c) and margem_passa(c.get(COL_MARGEM), deal_floor)],
+                         key=lambda c: c.get(COL_MARGEM) or 0, reverse=True)
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     scan_type_label = "Daily Quick" if args.type == "daily" else "Weekly Full"
@@ -361,15 +379,10 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
 
     # Stats line
     total = summary_data.get("Total EN Cards", len(all_cards))
-    deals_n = len(deals)   # total; "Deals Found (clean)" do XLSX conta só os limpos
     threshold = summary_data.get("Margin Threshold", "25%")
-    lines.append(f"**Cards EN escaneados:** {total} | **Deals (≥{threshold}):** {deals_n} | "
+    lines.append(f"**Cards EN escaneados:** {total} | **Deals (≥{threshold}):** {len(deals_clean)} | "
                  f"**Limpos (preço real):** {len(deals_clean)} | "
-                 f"**🚩 Preço a validar:** {len(deals_price)} | "
-                 f"**🔎 Variante a validar:** {len(deals_review)} | "
-                 f"**Fallback:** {len(deals_fallback)} | "
-                 f"**🚨 TCG suspects:** {len(deals_suspect)} | "
-                 f"**Truncation:** {len(truncations)}")
+                 f"**A conferir (fora do cálculo):** {len(duvidas)}")
     lines.append("")
 
     # ── Sinal de honestidade: cobertura de preço REAL (v5.14, corrigido v5.14.1) ──
@@ -406,15 +419,8 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     deals_clarif = (f" — {len(deals_clean)} deal(s) limpo(s) ≥{threshold} (preço real)"
                     if deals_clean else
                     f" — nenhum deal limpo ≥{threshold} nesta run")
-    if deals_price:
-        deals_clarif += (f"; {len(deals_price)} deal(s) com preço a validar "
-                         f"(bom demais ou referência instável — em balde à parte)")
-    if deals_review:
-        deals_clarif += (f"; {len(deals_review)} deal(s) com variante/acabamento "
-                         f"TCG a validar (referência conservadora — em balde à parte)")
-    if deals_fallback:
-        deals_clarif += (f"; {len(deals_fallback)} deal(s) só com preço fallback "
-                         f"`.estat-tcg` (margem NÃO-confiável — em balde à parte)")
+    if duvidas:
+        deals_clarif += f"; {len(duvidas)} linha(s) a conferir, fora do cálculo"
     deals_clarif += "."
 
     if total_priced == 0:
@@ -486,186 +492,26 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
             )
     lines.append("")
 
-    # ── Preço a validar: versão certa, oferta boa demais ou referência instável ──
-    def _review_reasons(c) -> list:
-        out = [(c.get("Match Reason") or "").strip()]
-        if _is_unsure_seller(c):
-            out.insert(0, "só 1 vendedor em inglês e lista de vendedores lida "
-                          "pela metade: confira o idioma na oferta")
-        return out + _price_reasons(c)
-
-    def _reason_table(rows, reasons, margin_title) -> list:
-        """Colunas canônicas do balde limpo + Motivo; os 2 links em toda linha."""
-        out = [f"| # | {margin_title} | ROI aquisição % | MYP R$ | TCG US$ | Dif | Carta | Set "
-               "| Raridade | Cond | Qtd | Motivo | Links |",
-               "|---|---:|---:|---:|---:|---:|---|---|---|---|---:|---|---|"]
-        for i, c in enumerate(rows, 1):
+    # ── A conferir: fora do cálculo, sem margem, ROI nem diferença, na ordem da coleta ──
+    if duvidas:
+        lines.append("## ⚠️ A conferir (fora do cálculo de arbitragem)")
+        lines.append("")
+        lines.append("> Na dúvida, a oferta fica fora: sem margem nem lucro, fora de qualquer ranking e total. "
+                     "Confira a versão, o idioma e o preço nos dois links.")
+        lines.append("")
+        lines.append("Por motivo: " + " · ".join(
+            f"{m}: {n}" for m, n in count_by_reason(doubt_text(c) for c in duvidas).most_common()))
+        lines.append("")
+        lines.append("| # | Carta | Set | Raridade | MYP R$ | TCG US$ | TCG R$ | Motivo | Links |")
+        lines.append("|---|---|---|---|---:|---:|---:|---|---|")
+        for i, c in enumerate(duvidas, 1):
             ed = md_cell((c.get("Edition") or "").strip())
-            rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
-            tcg_usd = reference_price(fmt_usd(c.get("TCG US$")), c.get("TCG URL"))
-            motivo = md_cell("; ".join(x for x in reasons(c) if x)) or "—"
-            links = delivery_links(
-                c.get("URL"), c.get("Card Name"), ed,
-                oversized=bool(c.get("⚠️ COLLECTOR#")),
-                tcg_url=c.get("TCG URL"),
-            )
-            out.append(
-                f"| {i} | {fmt_pct(c.get(COL_MARGEM))} | {fmt_pct(c.get(COL_ROI))} | "
-                f"{fmt_brl(c.get('MYP EN NM (R$)'))} | {tcg_usd} | {fmt_brl(c.get('Diff (R$)'))} | "
-                f"{carta_versao(c)} | {ed} | {rarity} | NM | {c.get('NM Sellers') or 0} | "
-                f"{motivo} | {links} |"
-            )
-        return out
-
-    if deals_price:
-        lines.append("## 🚩 Deals com preço a validar (validar manualmente)")
-        lines.append("")
-        lines.append("> A carta e a versão casaram, mas o preço pede conferência: a oferta está "
-                     "**abaixo da metade da referência** (pode ser golpe, engano ou carta errada) "
-                     "**ou** o menor anúncio do TCGplayer está a **mais de 2×** da referência, para "
-                     "cima ou para baixo (preço instável; o menor anúncio pode ser de carta usada). "
-                     "**Pode ser um ótimo deal:** abra a oferta e o Link TCG antes de comprar.")
-        lines.append("")
-        lines.extend(_reason_table(deals_price, _price_reasons, "Margem venda %"))
-        lines.append("")
-
-    # ── v5.20: variante/acabamento TCG sem match único (validar manualmente) ──
-    # Preço REAL (tcgcsv), mas o join não identificou UM produto/acabamento
-    # (ex.: mesmo nº com versões Poké Ball/Master Ball; acabamento MYP que não
-    # existe no produto; denominador divergente). A referência é CONSERVADORA
-    # (a versão mais barata) — a margem é um piso, não é inflada. Mesmas colunas
-    # canônicas do balde limpo + Motivo; os 2 links (oferta · TCG) em toda linha.
-    if deals_review:
-        lines.append("## 🔎 Deals com variante/acabamento TCG a validar (validar manualmente)")
-        lines.append("")
-        lines.append("> O preço TCG é **real** (tcgcsv), mas o número desta carta tem mais "
-                     "de uma versão no TCGplayer (ex.: padrão Poké Ball/Master Ball) **ou** o "
-                     "acabamento da oferta MYP não casou um só acabamento do produto. A "
-                     "referência usada é a **versão mais barata** (margem = piso, nunca "
-                     "inflada). **Antes de operar:** confira no Link TCG se a versão/"
-                     "acabamento é o da oferta — o motivo está na coluna Motivo. Se o Motivo "
-                     "disser **ref = mid**, não há preço de venda: a referência é a mediana "
-                     "dos anúncios e a margem **não** é piso.")
-        lines.append("")
-        lines.extend(_reason_table(deals_review, _review_reasons, "Margem venda (piso)"))
-        lines.append("")
-
-    # ── Deals com flag SIR (alto risco) ──
-    lines.append("## ⚠️ Deals com raridade suspeita (supranumerário + 'Comum' — validar)")
-    lines.append("")
-    lines.append("> `card_num > set_total` **com raridade 'Comum'** = a MYP provavelmente errou a "
-                 "RARIDADE (a carta costuma ser uma SIR/SAR/ex real marcada 'Comum'). **A carta/deal "
-                 "pode ser REAL** — o que NÃO se deve confiar é no rótulo 'Comum' (afeta valor/tier). "
-                 "Valide a raridade e o preço (Link TCG) antes de operar; não trate como falso "
-                 "automaticamente. Supranumerário com raridade real (Rara/Hiper/etc.) fica no bucket limpo.")
-    lines.append("")
-    if not deals_supranum:
-        lines.append("> Nenhum deal com flag supranumerário nesta run.")
-    else:
-        # v5.11.4: Carta (nome+número via carta_label) + Links (oferta MYP · TCG)
-        # no formato canônico — esses deals são a MAIOR PARTE da entrega do
-        # operador e antes saíam sem links clicáveis.
-        lines.append("| # | Carta | Edição | MYP R$ | TCG R$ | Margem venda (suspeita) | Links |")
-        lines.append("|---|---|---|---:|---:|---:|---|")
-        for i, c in enumerate(deals_supranum, 1):
-            name = c.get("Card Name")
-            carta = carta_versao(c)
-            ed = md_cell((c.get("Edition") or "")[:30])
-            myp = fmt_brl(c.get("MYP EN NM (R$)"))
             tcg = reference_price(fmt_brl(c.get("TCG Player (R$)")), c.get("TCG URL") if _is_real(c) else c.get("URL"))
-            margin = fmt_pct(c.get(COL_MARGEM))
-            links = delivery_links(
-                c.get("URL"), name, (c.get("Edition") or "").strip(),
-                oversized=bool(c.get("⚠️ COLLECTOR#")),
-                tcg_url=c.get("TCG URL"),
-            )
-            lines.append(f"| {i} | {carta} | {ed} | {myp} | {tcg} | {margin} | {links} |")
-    lines.append("")
-
-    # ── TCG Suspect (v5.8 — MYP infla .estat-tcg) ──
-    if deals_suspect:
-        lines.append("## 🚨 TCG Suspect (campo .estat-tcg inflado pelo MYP)")
-        lines.append("")
-        lines.append("> Cards onde TCG declarado pelo MYP é ≥10x a última venda real "
-                     "do próprio MYP. Provável bug do `.estat-tcg`. Caso Jirachi "
-                     "PR-SM_SM161: MYP declarava R$1499 vs última venda R$19,99 (75x). "
-                     "Margens absurdas aqui são quase certamente artefato. **Já excluídos "
-                     "do Top 15 limpos**, listados aqui pra auditoria.")
-        lines.append("")
-        # v5.11.4: Carta + Links também no balde de suspeitos (auditoria do
-        # operador precisa do link de oferta MYP + TCG pra validar manualmente).
-        lines.append("| # | Carta | Edição | MYP R$ | TCG decl R$ | Última venda R$ | Margem venda (fake) | Links |")
-        lines.append("|---|---|---|---:|---:|---:|---:|---|")
-        for i, c in enumerate(deals_suspect, 1):
-            name = c.get("Card Name")
-            carta = carta_versao(c)
-            ed = md_cell((c.get("Edition") or "")[:30])
-            myp = fmt_brl(c.get("MYP EN NM (R$)"))
-            tcg = reference_price(fmt_brl(c.get("TCG Player (R$)")), c.get("TCG URL") if _is_real(c) else c.get("URL"))
-            last = fmt_brl(c.get("MYP Last Sale (R$)"))
-            margin = fmt_pct(c.get(COL_MARGEM))
-            links = delivery_links(
-                c.get("URL"), name, (c.get("Edition") or "").strip(),
-                oversized=bool(c.get("⚠️ COLLECTOR#")),
-                tcg_url=c.get("TCG URL"),
-            )
-            lines.append(f"| {i} | {carta} | {ed} | {myp} | {tcg} | {last} | {margin} | {links} |")
-        lines.append("")
-
-    # ── Deals com preço FALLBACK (v5.14.3 — margem NÃO-confiável) ──
-    # Deals ≥threshold cujo preço TCG veio do FALLBACK `.estat-tcg` (não do preço
-    # real pokemontcg.io). A margem aqui pode ser ILUSÓRIA — o `.estat-tcg` às
-    # vezes mapeia a carta errada e infla o "preço TCG" (caso Darumaka). Saem do
-    # balde limpo de propósito; ficam aqui pra validação manual.
-    if deals_fallback:
-        lines.append("## ⚠️ Deals com preço FALLBACK `.estat-tcg` (margem NÃO-confiável — validar)")
-        lines.append("")
-        lines.append("> O preço TCG destes deals é uma **estimativa do próprio MYP** "
-                     "(`.estat-tcg`), **não** o preço real do TCGplayer (pokemontcg.io). "
-                     "Essa estimativa às vezes aponta pra carta errada e **infla a margem** "
-                     "— ou seja, a margem abaixo **pode ser ilusória**. Por isso estes deals "
-                     "**NÃO** entram no balde 'limpos'. **Antes de operar:** confira o preço "
-                     "NM no Link TCG. (Desde a v5.15 o CI entrega preço real via tcgcsv; "
-                     "deals nesse balde indicam sets sem cobertura tcgcsv/pokemontcg.io.)")
-        lines.append("")
-        lines.append("| # | Margem venda (estimada) | MYP R$ | TCG est. R$ | Dif (est.) | Carta | Set | Raridade | Cond | Qtd | Links |")
-        lines.append("|---|---:|---:|---:|---:|---|---|---|---|---:|---|")
-        for i, c in enumerate(deals_fallback, 1):
-            name = c.get("Card Name")
-            carta = carta_versao(c)
-            ed = md_cell((c.get("Edition") or "").strip())
-            rarity = md_cell((c.get("Rarity") or "").strip()) or "—"
-            myp = fmt_brl(c.get("MYP EN NM (R$)"))
-            tcg = reference_price(fmt_brl(c.get("TCG Player (R$)")), c.get("TCG URL") if _is_real(c) else c.get("URL"))
-            margin = fmt_pct(c.get(COL_MARGEM))
-            diff = fmt_brl(c.get("Diff (R$)"))
-            qty = c.get("NM Sellers") or 0
-            links = delivery_links(
-                c.get("URL"), name, ed,
-                oversized=bool(c.get("⚠️ COLLECTOR#")),
-                tcg_url=c.get("TCG URL"),
-            )
-            lines.append(
-                f"| {i} | {margin} | {myp} | {tcg} | {diff} | "
-                f"{carta} | {ed} | {rarity} | NM | {qty} | {links} |"
-            )
-        lines.append("")
-
-    # ── Truncation risks ──
-    if truncations:
-        lines.append("## 🚨 EN truncation risk (preço pode estar superestimado)")
-        lines.append("")
-        lines.append("> Seller table do MYP bateu cap com zero EN visível — listing real "
-                     "pode ser mais barato. Validar via página direta.")
-        lines.append("")
-        lines.append("| Carta | Edição | MYP R$ reportado | TCG R$ |")
-        lines.append("|---|---|---:|---:|")
-        for c in truncations:
-            name = md_cell((c.get("Card Name") or "")[:55])
-            ed = md_cell((c.get("Edition") or "")[:30])
-            myp = fmt_brl(c.get("MYP EN NM (R$)"))
-            tcg = reference_price(fmt_brl(c.get("TCG Player (R$)")), c.get("TCG URL") if _is_real(c) else c.get("URL"))
-            lines.append(f"| {name} | {ed} | {myp} | {tcg} |")
+            links = delivery_links(c.get("URL"), c.get("Card Name"), ed,
+                                   oversized=bool(c.get("⚠️ COLLECTOR#")), tcg_url=c.get("TCG URL"))
+            lines.append(f"| {i} | {carta_versao(c)} | {ed} | {md_cell((c.get('Rarity') or '').strip()) or '—'} | "
+                         f"{fmt_brl(c.get('MYP EN NM (R$)'))} | {fmt_usd(c.get('TCG US$'))} | {tcg} | "
+                         f"{md_cell(doubt_text(c))} | {links} |")
         lines.append("")
 
     lines.append("---")

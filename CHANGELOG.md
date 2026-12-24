@@ -1,5 +1,24 @@
 # Changelog
 
+## Na dúvida, a oferta sai do cálculo de arbitragem (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam. Testes em `test_a_conferir_2026_12_24.py` e
+`test_consolidado_ordem_2412.py` (offline).
+- **A conferir:** linha com qualquer dúvida fica sem margem, ROI e diferença e sai de Deals,
+  Top 50, Top 10 e totais. Vai para a lista "A conferir" (aba própria), com o motivo.
+  As abas `🚨 Validate Manually` e `🚨 TCG Suspect` deixam de existir. Lista de vendedores
+  lida pela metade, sozinha, passa a tirar a linha. Só 1 vendedor em inglês, sozinho,
+  continua nas Deals (v5.8.4, pedido do operador); junto de outra dúvida ou de número
+  acima do total do set, a linha sai com os dois motivos. DBZ e One Piece já mandavam
+  "1 seller" para REVISAR e seguem assim. Referência real sem versão confirmada (pokemontcg.io, planilha
+  antiga sem status) também sai; reserva `.estat-tcg` sai mesmo com o produto reconhecido.
+- **Régua de compra:** linha certa abaixo do corte fica na `All EN Cards`, com margem e a
+  coluna `Régua`; o Top 50 passa a ter só o que passa no corte.
+- **Juntar chunks** (substitui o "vale a confirmada" das entradas abaixo): junta todas as
+  leituras da mesma oferta e decide uma vez. Com "Updated" válida e diferente em todas, vale
+  só o arquivo mais novo, com o estado dele. Sem isso e com preços diferentes, todas ficam a
+  conferir ("preços diferentes entre leituras, sem data para decidir").
+
 ## Uma oferta, uma linha no consolidado (2026-12-24)
 
 Margem, cortes, câmbio e NM não mudam. Testes em `test_revisao_9481a35.py` (offline).
