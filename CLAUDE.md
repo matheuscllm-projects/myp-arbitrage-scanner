@@ -316,7 +316,10 @@ ambas com a coluna **`Carta`** (nome + número) e a coluna **`Links`**
    Motivos: TCG suspeito; preço de reserva do MYP (`.estat-tcg`, cuja versão o scanner não
    confere, mesmo quando o tcgcsv reconheceu o produto); referência sem versão confirmada
    (pokemontcg.io usa o menor preço entre os acabamentos; planilha antiga sem status);
-   versão a conferir (REVIEW); preços
+   versão a conferir (REVIEW); "Foil com mais de um acabamento possível" e "sem rótulo, mais de
+   um acabamento possível" (contados à parte, mesmo com a referência no menor preço); versão mais
+   cara que a comum da mesma carta; "Mirror"; mesma página com acabamentos diferentes entre
+   arquivos; preços
    diferentes entre leituras sem data; oferta abaixo da metade da referência; referência
    instável; raridade "Comum" em carta supranumerária; lista de vendedores lida pela metade;
    só 1 vendedor em inglês **junto** de outra dúvida ou de número acima do total do set

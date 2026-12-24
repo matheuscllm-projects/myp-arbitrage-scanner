@@ -2645,10 +2645,10 @@ def test_quote_finish_selects_subtype():
     assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Normal", 0.07), q
     # célula ausente (drift) → sem restrição → menor entre acabamentos (legado)
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], [None])
-    assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Normal", 0.07), q
+    assert (q["status"], q["finish"], q["usd"]) == ("REVIEW", "Normal", 0.07), q
     # empate de preço com rótulos diferentes → união → menor
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], ["", "Foil"])
-    assert (q["status"], q["usd"]) == ("VERIFIED", 0.07), q
+    assert (q["status"], q["usd"]) == ("REVIEW", 0.07), q
     print("  acabamento MYP escolhe o subtype (Foil→Reverse, vazio→Normal) ✓")
 
 
@@ -2658,7 +2658,7 @@ def test_quote_foil_ambiguous_takes_min():
     sc = _variants_scraper(PRE)
     q = sc._tcgcsv_quote("Umbreon (059/131)", PRE[1], ["Foil"])
     assert (q["status"], q["product_id"], q["finish"], q["usd"]) == \
-        ("VERIFIED", 610414, "Holofoil", 0.47), q
+        ("REVIEW", 610414, "Holofoil", 0.47), q
     assert "menor preço" in q["reason"], q["reason"]
     print("  Foil ambíguo (Holofoil/Reverse) → menor preço ✓")
 
@@ -2671,7 +2671,7 @@ def test_quote_pattern_variants_never_pick_expensive():
     q = sc._tcgcsv_quote("Umbreon (059/131)", PRE[1], [""])
     assert (q["status"], q["product_id"], q["usd"]) == ("VERIFIED", 610414, 0.47), q
     q = sc._tcgcsv_quote("Umbreon (Master Ball Pattern) (059/131)", PRE[1], [""])
-    assert (q["status"], q["product_id"], q["usd"]) == ("VERIFIED", 610679, 73.07), q
+    assert (q["status"], q["product_id"], q["usd"]) == ("REVIEW", 610679, 73.07), q
     q = sc._tcgcsv_quote("Umbreon Master Ball (059/131)", PRE[1], [""])
     assert q["status"] == "REVIEW", q
     assert (q["product_id"], q["usd"]) == (610414, 0.47), q
@@ -2766,7 +2766,7 @@ def test_scrape_product_variant_match_e2e():
     card = sc.scrape_product("https://mypcards.com/pokemon/produto/1/umbreon-mb", PRE[1])
     assert card is not None
     assert (card.match_status, card.tcg_product_id, card.tcg_source) == \
-        ("VERIFIED", 610679, "tcgcsv"), card
+        ("REVIEW", 610679, "tcgcsv"), card   # versão mais cara: só na lista à parte
     assert abs(card.tcg_real_usd - 73.07) < 1e-6 and card.myp_finish == "(vazio)", card
     assert abs(card.margin_pct - (73.07 * 5.0 - 250.0) / (73.07 * 5.0)) < 1e-9, card.margin_pct
 
@@ -2779,7 +2779,7 @@ def test_scrape_product_variant_match_e2e():
     assert (card.match_status, card.tcg_product_id) == ("REVIEW", 610414), card
     assert abs(card.tcg_real_usd - 0.47) < 1e-6, card.tcg_real_usd
     assert card.margin_pct is not None, "margem da linha REVIEW não é suprimida"
-    assert sc._stats["tcgcsv_match_verified"] == 1 and sc._stats["tcgcsv_match_review"] == 1
+    assert sc._stats["tcgcsv_match_review"] == 2
     print("  e2e: VERIFIED Master Ball exato; REVIEW mantém a linha c/ ref conservadora ✓")
 
 
@@ -2803,7 +2803,7 @@ def test_scrape_product_bilingual_title_uses_en_name():
                          "900,00", [("250,00", "")])
     sc._get = lambda url, save_debug=False: BeautifulSoup(html, "lxml")
     card = sc.scrape_product("https://mypcards.com/pokemon/produto/4/umbreon-mb", PRE[1])
-    assert (card.match_status, card.tcg_product_id) == ("VERIFIED", 610679), card.match_reason
+    assert (card.match_status, card.tcg_product_id) == ("REVIEW", 610679), card.match_reason
     print("  título bilíngue: nome EN depois do nº casa o produto tcgcsv ✓")
 
 

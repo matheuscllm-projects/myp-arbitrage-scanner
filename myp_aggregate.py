@@ -187,11 +187,11 @@ def _lido_em(ofertas: dict) -> datetime | None:
 
 
 def _confirmada_vale(*cartas: CardData) -> CardData:
-    """Mesma oferta e mesmo preço: a confirmada; depois a marcada a conferir. Entre iguais, a com
-    mais dúvidas, para o resultado não depender da ordem dos arquivos."""
-    ordem = ("VERIFIED", "REVIEW", "")
-    return min(cartas, key=lambda c: (ordem.index(c.match_status) if c.match_status in ordem else 1,
-                                      -len(card_doubts(c)), repr(c)))
+    """Mesma oferta e mesmo preço: a leitura com dúvida vence a limpa; entre iguais, a com mais
+    dúvidas, para o resultado não depender da ordem dos arquivos."""
+    ordem = ("REVIEW", "", "VERIFIED")
+    return min(cartas, key=lambda c: (-len(card_doubts(c)),
+                                      ordem.index(c.match_status) if c.match_status in ordem else 0, repr(c)))
 
 
 def _juntar(leituras: list[dict]) -> dict:
@@ -292,6 +292,19 @@ def main() -> int:
                  if c.match_status == "VERIFIED"}
     best = {key: _juntar(vistas) for key, vistas in leituras.items()}
 
+    # mesma página lida em dois arquivos com acabamentos diferentes: não há como saber qual vale
+    vistos: dict = {}
+    for chunk_cards in chunks:
+        no_arquivo: dict = {}
+        for c in chunk_cards:
+            no_arquivo.setdefault(page(c), set()).add((c.tcg_product_id, c.myp_finish or c.tcg_finish))
+        for pagina, acabamentos in no_arquivo.items():
+            vistos.setdefault(pagina, set()).add(frozenset(acabamentos))
+    for found in best.values():
+        for c in found.values():
+            if len(vistos[page(c)]) > 1:
+                c.match_status, c.match_reason = "REVIEW", "; ".join(filter(None, (
+                    "leituras da mesma página com acabamentos diferentes", c.match_reason)))
     for found in best.values():
         # sem status (com ou sem identidade TCG) na página que tem a confirmada:
         # não pode sair como negócio limpo

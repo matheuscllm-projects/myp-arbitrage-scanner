@@ -598,8 +598,11 @@ def classify_myp_finish(label):
     if label is None:
         return "ausente", None
     t = _ascii_fold(label)
+    if "mirror" in t:                 # não tem preço próprio no TCGplayer: sempre a conferir
+        return "desconhecido", None
     if t in _MYP_FINISH_STANDARD:
-        return "padrao", lambda sub: "reverse" not in sub.lower()
+        # Reverse e 1ª edição viriam ditas no rótulo (Diretor, 24/12)
+        return "padrao", lambda sub: "reverse" not in sub.lower() and "1st edition" not in sub.lower()
     if "altered" in t or "alterad" in t:
         return "especial", None
     if "revers" in t:
@@ -610,6 +613,9 @@ def classify_myp_finish(label):
         return "foil", lambda sub: "holofoil" in sub.lower()
     return "desconhecido", None
 
+
+FOIL_DOUBT = "Foil com mais de um acabamento possível"
+NO_LABEL_DOUBT = "sem rótulo, mais de um acabamento possível"
 
 MID_REF_NOTE = ("TCGplayer sem preço de mercado (vendas) p/ esta versão: ref = mid, "
                 "a mediana dos ANÚNCIOS — pode estar inflada")
@@ -2097,6 +2103,7 @@ class MYPScraper:
                 "number": num_raw,
                 "den": int(den_raw) if den_raw.isdigit() else None,
                 "prices": prices_by_sub,
+                "subs": set(by_pid.get(pid) or {}),   # sem preço no dia também é acabamento possível
                 "mid_subs": mid_subs,
                 "lows": {sub: positive_float(pobj.get("low"))
                          for sub, pobj in (by_pid.get(pid) or {}).items()},
@@ -2202,20 +2209,29 @@ class MYPScraper:
                 return _quote("REVIEW", ident, "", None,
                               f"{how}; produto TCG sem preço")
             if not review:
+                todos = set(priced) | set(ident.get("subs", ()))
                 if not labels or "ausente" in kinds or not preds:
-                    mapped = dict(priced)           # sem restrição (legado)
+                    possiveis = todos               # sem restrição
                 else:
-                    mapped = {s: p for s, p in priced.items()
-                              if any(pr(s) for pr in preds)}
-                    if not mapped and kinds == {"padrao"} and len(priced) == 1:
-                        mapped = dict(priced)       # produto de acabamento único
+                    possiveis = {s for s in todos if any(pr(s) for pr in preds)}
+                    if not possiveis and kinds == {"padrao"} and len(todos) == 1:
+                        possiveis = todos           # produto de acabamento único
+                mapped = {s: p for s, p in priced.items() if s in possiveis}
                 if mapped:
                     sub = min(mapped, key=mapped.get)
-                    reason = how
-                    if len(mapped) > 1:
-                        reason += (f"; acabamento MYP '{shown}' casa "
-                                   f"{'/'.join(sorted(mapped))} → menor preço")
-                    return _quote("VERIFIED", ident, sub, mapped[sub], reason)
+                    reason, status = how, "VERIFIED"
+                    base = [min(c["prices"].values()) for c in cands if c is not ident and c["prices"]
+                            and ident["name_norm"].startswith(c["name_norm"] + " ")]
+                    if len(possiveis) > 1:
+                        tipo = FOIL_DOUBT if "foil" in kinds else NO_LABEL_DOUBT
+                        status, reason = "REVIEW", (f"{tipo} ({'/'.join(sorted(possiveis))}; {how}) "
+                                                    "→ ref = menor preço")
+                    elif base and mapped[sub] > min(base):
+                        status, reason = "REVIEW", (f"{how}; versão mais cara que a comum da mesma carta: "
+                                                    "só na lista à parte até medir na amostra real")
+                    quote = _quote(status, ident, sub, mapped[sub], reason)
+                    quote["duvida_de_versao"] = status != "VERIFIED"   # identidade certa: a linha não some
+                    return quote
                 review.append(f"acabamento MYP '{shown}' não existe neste produto "
                               f"TCG ({'/'.join(sorted(priced))})")
             # identidade OK, acabamento não verificável → menor preço do produto
@@ -2765,9 +2781,9 @@ class MYPScraper:
         A página mistura as versões (Normal, Reverse Holo…) e a linha principal
         só olha a oferta EN-NM mais barata. Um Reverse a R$90 que vale R$200
         ficava invisível atrás da Normal de R$60 (ou de R$15, abaixo do piso).
-        Só entra o que é inequívoco: rótulo casa UM produto+acabamento do tcgcsv
-        (VERIFIED), diferente dos já vistos em ofertas mais baratas, no piso e
-        no corte de margem. `unread_from`: há páginas não lidas, com ofertas a
+        Entra o rótulo que casa UM produto+acabamento do tcgcsv (VERIFIED) e, na
+        lista "A conferir", o que casa mais de um ou a versão cara; diferente dos
+        já vistos em ofertas mais baratas, no piso e no corte de margem. `unread_from`: há páginas não lidas, com ofertas a
         partir desse preço (None = tudo lido)."""
         by_label: dict = {}
         for price, label in en_offers:
@@ -2779,9 +2795,9 @@ class MYPScraper:
             q = self._tcgcsv_quote(card.name, edition_name, [label], alt_names=[name_en])
             if q is None:
                 return []
-            if q["status"] != "VERIFIED":
+            if q["status"] != "VERIFIED" and not q.get("duvida_de_versao"):
                 continue
-            version = (q["product_id"], q["finish"])
+            version = (q["product_id"], q["finish"] if q["status"] == "VERIFIED" else label)
             is_new = version not in seen
             seen.add(version)
             price = min(prices)
@@ -2805,7 +2821,7 @@ class MYPScraper:
                     num and int(num.group(1)) > int(num.group(2)) and rarity == "Comum"),
                 myp_finish=finish_label_display(label), tcg_finish=q["finish"],
                 tcg_product_id=q["product_id"], tcg_product_name=q["product_name"],
-                match_status="REVIEW" if card.en_unread else "VERIFIED",
+                match_status="REVIEW" if card.en_unread else q["status"],
                 match_reason="; ".join(filter(None, (q['reason'], OTHER_FINISH_NOTE,
                                                      UNREAD_NOTE if card.en_unread else ""))),
                 **price_signals(price, ref, q["usd"], q["low"])))

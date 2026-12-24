@@ -406,6 +406,19 @@ def pick_subtype(prices: dict, prefer_foil: bool = False) -> Optional[tuple[str,
     return key, avail[key]
 
 
+def finish_ambiguous(prices: dict, title: str) -> str:
+    """Motivo quando há mais de um acabamento possível para a oferta ("" = um só). Acabamento sem preço no dia
+    também conta. Só o "foil" do nome, apontando um único subtipo, decide; "mirror" vai sempre a conferir."""
+    name, todos = _norm_name(title), set(prices or {})
+    if "mirror" in name:
+        return "Mirror não tem preço próprio"
+    foil = "foil" in name
+    if len(todos) <= 1 or (foil and len(todos & {"Foil", "Holofoil"}) == 1):
+        return ""
+    tipo = "Foil com mais de um" if foil else "sem rótulo, mais de um"
+    return f"{tipo} acabamento possível ({'/'.join(sorted(todos))}); ref = o menor preço"
+
+
 def _name_cascade(cands: list[dict], en_name: str,
                   variant_token: Optional[str] = None) -> tuple[Optional[dict], str]:
     """Desambiguação por nome dentro de um escopo NÃO-vazio de candidatos.
@@ -627,6 +640,7 @@ class DbzCardData:
     en_truncation_risk: bool = False
     en_unread: bool = False   # oferta EN-NM sem preço legível → REVISAR
     single_en_seller_risk: bool = False
+    finish_doubt: str = ""   # mais de um acabamento possível → REVISAR
     tcg_usd: Optional[float] = None       # market TCGplayer (USD)
     tcg_low_usd: Optional[float] = None   # menor anúncio atual (USD)
     tcg_brl: Optional[float] = None
@@ -957,6 +971,7 @@ class MYPDbzScraper(MYPScraper):
             en_truncation_risk=truncation_risk, en_unread=bool(unread),
             single_en_seller_risk=en_sellers < self.min_en_sellers,
             tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
+            finish_doubt=finish_ambiguous(entry["prices"], display),
             tcg_product_name=entry["name"], tcg_url=entry["url"],
             rarity=entry["rarity"], subtype=subtype, join_via=join_label,
             margin_brl=tcg_brl - lowest_en,
@@ -1192,7 +1207,7 @@ def card_doubts(c) -> list[str]:
     from myp_dbz_summary import row_flags
     return row_flags({
         "⚠️ Possível Lixo": c.flag_lixo, "⚠️ Ref Volátil": c.flag_ref_volatil, "⚠️ 1 Seller": c.single_en_seller_risk,
-        "TCG Low US$": c.tcg_low_usd, "TCG US$": c.tcg_usd,
+        "TCG Low US$": c.tcg_low_usd, "TCG US$": c.tcg_usd, "Acabamento a conferir": c.finish_doubt,
         "⚠️ EN Trunc": "⚠️ SEM PREÇO" if c.en_unread else "⚠️ MAYBE" if c.en_truncation_risk else ""})
 
 

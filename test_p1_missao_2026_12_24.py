@@ -90,10 +90,12 @@ def _sem_id(preco=60.0, **kw):
 @pytest.mark.parametrize("chunks", [
     [[_sem_id()], [_linha(V, 70.0)]], [[_linha(V, 70.0)], [_sem_id()]], [[_sem_id(), _linha(V, 70.0)]]])
 def test_linha_sem_identidade_ao_lado_da_confirmada_vai_a_conferir(monkeypatch, tmp_path, chunks):
-    assert _agrega(monkeypatch, tmp_path, *chunks) == [(R, 60.0), (V, 70.0)]
-    rows = {c.match_status: c for c in load_chunk_cards(tmp_path / "full.xlsx")}
-    assert "não confirmada" in rows[R].match_reason
-    assert not rows[R].tcg_product_id and not rows[R].tcg_finish   # não herda o produto da outra
+    # em dois arquivos, a página foi lida com acabamentos diferentes: as duas saem (24/12)
+    dois = len(chunks) == 2
+    assert _agrega(monkeypatch, tmp_path, *chunks) == [(R, 60.0), (R if dois else V, 70.0)]
+    rows = {c.myp_lowest_en_nm: c for c in load_chunk_cards(tmp_path / "full.xlsx")}
+    assert ("acabamentos diferentes" if dois else "não confirmada") in rows[60.0].match_reason
+    assert not rows[60.0].tcg_product_id and not rows[60.0].tcg_finish   # não herda o produto da outra
 
 
 def test_linha_sem_identidade_de_outra_pagina_nao_muda(monkeypatch, tmp_path):

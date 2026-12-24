@@ -262,7 +262,8 @@ def doubt_reasons(c: dict) -> list:
             out.append("referência sem versão confirmada: o acabamento da oferta não foi conferido")
     if status == "REVIEW":
         motivo = str(c.get("Match Reason") or "").strip()
-        out.append(motivo if motivo.startswith(SEM_ORDEM) else "versão a conferir: " + motivo)
+        proprio = (SEM_ORDEM, "Foil com mais de um", "sem rótulo, mais de um")   # contados à parte
+        out.append(motivo if motivo.startswith(proprio) else "versão a conferir: " + motivo)
     out += _price_reasons(c)
     if _is_rarity_mislabel(c):
         out.append("raridade 'Comum' em carta supranumerária")

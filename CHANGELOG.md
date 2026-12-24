@@ -1,5 +1,19 @@
 # Changelog
 
+## Acabamento possível em dobro e leituras divergentes (2026-12-24)
+
+Testes em `test_varredura_acabamentos_2026_12_24.py` (offline).
+- **Mais de um acabamento possível = a conferir**, mesmo com a referência no menor preço: "Foil" com
+  Holofoil e Reverse; sem rótulo (ou "Normal") com Normal e Holofoil, ou Normal e Unlimited. Acabamento
+  sem preço no dia conta. Sem rótulo, Reverse e 1ª edição não contam (viriam ditos). "Mirror" vai sempre.
+- **Versão mais cara que a comum da mesma carta** (Master Ball, Poké Ball): só na lista "A conferir",
+  até medir na amostra real.
+- **Juntar chunks:** no mesmo preço, a leitura com dúvida vence a limpa; a mesma página lida em dois
+  arquivos com acabamentos diferentes vai inteira a conferir.
+- **"1 vendedor" sozinho** é só aviso nos três jogos (substitui a frase sobre DBZ e One Piece abaixo).
+- **Erro conhecido:** ao juntar, datas 09:00, 09:00 e 11:00 contam como "sem ordem" e as três saem a
+  conferir, embora a das 11:00 seja a mais nova.
+
 ## Na dúvida, a oferta sai do cálculo de arbitragem (2026-12-24)
 
 Margem, cortes, câmbio e NM não mudam. Testes em `test_a_conferir_2026_12_24.py` e

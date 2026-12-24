@@ -77,7 +77,7 @@ def test_aggregate_preco_diferente_sem_updated_nao_sai_limpo(monkeypatch, tmp_pa
 def test_aggregate_nao_mistura_versoes_diferentes(monkeypatch, tmp_path):
     got = _agrega(monkeypatch, tmp_path, [_linha(R, 60.0)],
                   [_linha(V, 70.0, tcg_finish="Reverse Holofoil")])
-    assert got == [(R, 60.0), (V, 70.0)]
+    assert got == [(R, 60.0), (R, 70.0)]   # mesma página, acabamentos diferentes entre arquivos: a conferir
 
 
 # ── outro acabamento: lista de ofertas em inglês cortada ─────────────────

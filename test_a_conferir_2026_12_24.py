@@ -109,23 +109,23 @@ def test_dbz_e_op_fora_da_conta(tmp_path, mod, gravar, resumo):
     cards = [_dbz(mod, "Aprovada", 0.55), _dbz(mod, "Reprovada", 0.05), _dbz(mod, "Lixo", 0.99, flag_lixo=True),
              _dbz(mod, "Cortada", 0.60, en_truncation_risk=True),
              _dbz(mod, "Sozinha", 0.60, single_en_seller_risk=True, flag_ref_volatil=True),
-             _dbz(mod, "UmSo", 0.60, single_en_seller_risk=True)]   # DBZ/OP: já era REVISAR no 8d03464
+             _dbz(mod, "UmSo", 0.60, single_en_seller_risk=True)]   # 1 vendedor sozinho: só aviso
     xlsx, md = tmp_path / "x.xlsx", tmp_path / "x.md"
     gravar(cards, [], str(xlsx), 0.30, 5.0)
     wb = load_workbook(xlsx)
-    assert _nomes(wb["All EN Cards"]) == ["Aprovada", "Reprovada", "Lixo", "Cortada", "Sozinha", "UmSo"]
-    assert _nomes(wb["A conferir"]) == ["Lixo", "Cortada", "Sozinha", "UmSo"]
+    assert sorted(_nomes(wb["All EN Cards"])) == sorted(["Aprovada", "Reprovada", "Lixo", "Cortada", "Sozinha", "UmSo"])
+    assert _nomes(wb["A conferir"]) == ["Lixo", "Cortada", "Sozinha"]
     cab = [c.value for c in wb["A conferir"][1]]
     for linha in wb["A conferir"].iter_rows(min_row=2, values_only=True):
         rec = dict(zip(cab, linha))
         assert [rec[k] for k in (COL_MARGEM, COL_ROI, "Diff (R$)")] == [None] * 3 and rec["TCG Player (R$)"] == 120.0
     dados = {r[0]: r[1] for r in wb["Summary"].iter_rows(values_only=True) if r[0]}
-    assert (dados["Deals Found"], dados["A conferir"]) == (1, 4)
+    assert (dados["Deals Found"], dados["A conferir"]) == (2, 3)
     assert __import__(resumo).build_markdown(str(xlsx), str(md)) == 0
     text = md.read_text(encoding="utf-8")
-    assert "**Deals (≥30%):** 1" in text and "**REVISAR:** 4" in text
+    assert "**Deals (≥30%):** 2" in text and "**REVISAR:** 3" in text
     limpos, conferir = text.split("## 🚨 REVISAR")
-    assert "Lixo" not in limpos and all(n in conferir for n in ("Lixo", "Cortada", "Sozinha"))
+    assert "Lixo" not in limpos and all(n in conferir for n in ("Lixo", "Cortada", "Sozinha")) and "UmSo" in limpos
 
 
 def test_reserva_so_sai_quando_a_versao_nao_e_conferida(tmp_path):

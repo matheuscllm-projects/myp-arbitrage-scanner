@@ -131,6 +131,7 @@ from myp_dbz_scanner import (
     _tcgcsv_json,
     normalize_code,
     parse_threshold,
+    finish_ambiguous,
     pick_subtype,
     ref_volatile,
     split_edition_title,
@@ -483,6 +484,7 @@ class OpCardData:
     en_truncation_risk: bool = False
     en_unread: bool = False   # oferta EN-NM sem preço legível → REVISAR
     single_en_seller_risk: bool = False
+    finish_doubt: str = ""   # mais de um acabamento possível → REVISAR
     tcg_usd: Optional[float] = None       # market TCGplayer (USD)
     tcg_low_usd: Optional[float] = None   # menor anúncio atual (USD)
     tcg_brl: Optional[float] = None
@@ -801,6 +803,7 @@ class MYPOpScraper(MYPScraper):
             en_truncation_risk=truncation_risk, en_unread=bool(unread),
             single_en_seller_risk=en_sellers < self.min_en_sellers,
             tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
+            finish_doubt=finish_ambiguous(entry["prices"], display),
             tcg_product_name=entry["name"], tcg_url=entry["url"],
             rarity=entry["rarity"], subtype=subtype, join_via=join_label,
             margin_brl=tcg_brl - lowest_en,
@@ -1020,7 +1023,7 @@ def card_doubts(c) -> list[str]:
     from myp_op_summary import row_flags
     return row_flags({
         "⚠️ Possível Lixo": c.flag_lixo, "⚠️ Ref Volátil": c.flag_ref_volatil, "⚠️ 1 Seller": c.single_en_seller_risk,
-        "TCG Low US$": c.tcg_low_usd, "TCG US$": c.tcg_usd,
+        "TCG Low US$": c.tcg_low_usd, "TCG US$": c.tcg_usd, "Acabamento a conferir": c.finish_doubt,
         "⚠️ EN Trunc": "⚠️ SEM PREÇO" if c.en_unread else "⚠️ MAYBE" if c.en_truncation_risk else ""})
 
 

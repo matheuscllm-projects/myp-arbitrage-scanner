@@ -17,8 +17,10 @@ def _l(status, preco=60.0, lido="", **kw):
 @pytest.mark.parametrize("chunks", [
     [[_l(R)], [_l(V)]], [[_l(V)], [_l(R)]], [[_l("")], [_l(V)]], [[_l(R), _l(V)]],
     [[_l(V, lido=DEPOIS)], [_l(R, lido=ANTES)]]])
-def test_mesma_oferta_e_mesmo_preco_sai_uma_e_vale_a_confirmada(monkeypatch, tmp_path, chunks):
-    assert _agrega(monkeypatch, tmp_path, *chunks) == [(V, 60.0)]
+def test_mesma_oferta_e_mesmo_preco_sai_uma_e_a_duvida_vence(monkeypatch, tmp_path, chunks):
+    # 24/12: a leitura com dúvida vence a limpa; com data nas duas, vale a mais nova
+    esperado = V if chunks[0][0].last_updated else R
+    assert _agrega(monkeypatch, tmp_path, *chunks) == [(esperado, 60.0)]
 
 
 @pytest.mark.parametrize("velha,nova", [(V, R), (R, V), (V, V), (R, R)])
@@ -50,7 +52,7 @@ def test_duas_ofertas_do_mesmo_arquivo_nao_sao_releitura(monkeypatch, tmp_path):
 
 def test_acabamento_anunciado_diferente_sao_duas_ofertas(monkeypatch, tmp_path):
     got = _agrega(monkeypatch, tmp_path, [_l(V, 60.0, ANTES)], [_l(R, 70.0, DEPOIS, myp_finish="Altered Art")])
-    assert got == [(R, 70.0), (V, 60.0)]
+    assert got == [(R, 60.0), (R, 70.0)]   # mesma página com outro acabamento entre arquivos: as duas saem
 
 
 def _verde(cell):

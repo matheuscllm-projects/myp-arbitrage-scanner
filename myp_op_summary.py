@@ -136,12 +136,15 @@ def row_flags(c: dict) -> list[str]:
                          f"market {fmt_usd(mkt)})")
         except Exception:
             flags.append("ref volátil")
-    if c.get("⚠️ 1 Seller"):
-        flags.append("1 seller EN (possível mislabel de idioma)")
     if c.get("⚠️ EN Trunc") == "⚠️ SEM PREÇO":
         flags.append("oferta em inglês sem preço legível: pode ser mais barata, confira")
     elif c.get("⚠️ EN Trunc"):
         flags.append("lista de vendedores lida pela metade: pode haver oferta mais barata")
+    if c.get("Acabamento a conferir"):
+        flags.append(str(c["Acabamento a conferir"]))
+    # 1 vendedor sozinho é só aviso (coluna ⚠️ 1 Seller); junto de outra dúvida, sai com os dois motivos.
+    if c.get("⚠️ 1 Seller") and flags:
+        flags.append("1 seller EN (possível mislabel de idioma)")
     return flags
 
 
