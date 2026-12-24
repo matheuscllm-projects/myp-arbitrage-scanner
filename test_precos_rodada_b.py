@@ -157,7 +157,7 @@ def test_ultima_pagina_sem_lista_legivel_avisa(normal, tem_principal, html, ulti
     assert sc._stats["seller_page_fetch_failures"] == 0
 
 
-def _dbz_op(monkeypatch, scanner, pagina2):
+def _dbz_op(monkeypatch, scanner, pagina2, pagina3=None):
     import myp_dbz_scanner as d
     import myp_op_scanner as o
     entry = {"name": "Goku", "prices": {"Normal": 100.0}, "lows": {}, "url": "u",
@@ -172,11 +172,14 @@ def _dbz_op(monkeypatch, scanner, pagina2):
     page1 = _page1_only_pt("0,00").replace(
         '<div id="lista', '<table class="table-striped table-bordered"><tbody>'
         + _seller_row("Inglês", NM, "200,00") + '</tbody></table><div id="lista', 1)
-    fetched = _pages(sc, {BASE: page1, _url(2): pagina2})
+    if pagina3:
+        page1 = page1.replace("estoque-outros-page=2", "estoque-outros-page=3")
+    fetched = _pages(sc, {BASE: page1, _url(2): pagina2, **({_url(3): pagina3} if pagina3 else {})})
     args = [BASE, {"title": "E", "section": ed}, None]
     args += [{}, 5.0] if ed == "dbsfusion" and _wants_index(sc, fn) else [5.0]
     card = getattr(sc, fn)(*args)
-    assert fetched == [BASE, _url(2)] and card.myp_lowest_en_nm == 200.0
+    assert fetched == [BASE, _url(2)] + [_url(3)] * bool(pagina3)
+    assert pagina3 or card.myp_lowest_en_nm == 200.0
     return card
 
 
@@ -310,3 +313,27 @@ def test_revalidate_separa_oferta_a_conferir_e_pagina_que_nao_abriu(monkeypatch,
     assert sorted(nomes["🔎 A conferir"]) == ["Caiu", "Conferir"]
     resumo = dict(wb["Summary"].iter_rows(values_only=True))
     assert (resumo["Deals limpos"], resumo["Deals a conferir"]) == (1, 2)
+
+
+# ── página do meio sem preço: as seguintes ainda são lidas (2026-12-24) ──
+@pytest.mark.parametrize("vazia", [BLOCO_VAZIO, SEM_PRECO])
+def test_pagina_do_meio_sem_preco_nao_esconde_a_reverse_da_seguinte(vazia):
+    sc = _duas_versoes([])
+    assert sc._prefill_tcgcsv_set(*SSP)
+    p1 = _pagina_cheia("45,00", 3)
+    for p in ("100,00", "120,00"):                      # página 1 só com a Normal em inglês
+        p1 = p1.replace(_seller_row("Inglês", NM, p, foil="Reverse"), "")
+    p3 = f"<html><body>{_marketplace_container(_seller_row('Inglês', NM, '180,00', foil='Reverse'))}</body></html>"
+    fetched = _pages(sc, {BASE: p1, _url(2): vazia, _url(3): p3})
+    assert sc.scrape_product(BASE, SSP[1]) is None      # a Normal está abaixo do piso
+    assert fetched == [BASE, _url(2), _url(3)]
+    rev, = [c for c in sc._finish_deals if c.tcg_finish == "Reverse Holofoil"]
+    assert (rev.myp_lowest_en_nm, rev.tcg_player_price) == (180.0, 300.0)
+    assert rev.en_truncation_risk is True               # a página 2 segue não lida
+
+
+@pytest.mark.parametrize("scanner", ["dbz", "op"])
+def test_dbz_e_op_leem_a_pagina_depois_da_vazia(monkeypatch, scanner):
+    p3 = f"<html><body>{_marketplace_container(_seller_row('Inglês', NM, '150,00'))}</body></html>"
+    card = _dbz_op(monkeypatch, scanner, BLOCO_VAZIO, p3)
+    assert (card.myp_lowest_en_nm, card.en_truncation_risk) == (150.0, True)

@@ -66,7 +66,7 @@ Uso:
         --min-price 50 --delay 1.5 -o results/dbz_<data>.xlsx --resume
     python myp_dbz_scanner.py -o results/dbz_full.xlsx   # catálogo inteiro
 
-Autor: Matheus Chillemi / Claude
+Autor: operador / Claude
 Data: 2026-08-07 (v1.1)
 """
 from __future__ import annotations
@@ -895,7 +895,9 @@ class MYPDbzScraper(MYPScraper):
                     truncation_risk = True
                     if pg < pages:
                         self._stats["seller_page_empty_early"] += 1
-                    break
+                    if pst is None:
+                        break
+                    continue   # bloco sem preço: as páginas seguintes ainda valem
                 en_prices.extend(pst["en_prices"])
                 en_sellers += pst["en"]
                 if pst["jumbo"]:

@@ -81,7 +81,7 @@ Uso:
         --min-price 50 --delay 1.5 -o results/op_<data>.xlsx --resume
     python myp_op_scanner.py -o results/op_full.xlsx   # catálogo inteiro
 
-Autor: Matheus Chillemi / Claude
+Autor: operador / Claude
 Data: 2026-08-09 (v1.0)
 """
 from __future__ import annotations
@@ -739,7 +739,9 @@ class MYPOpScraper(MYPScraper):
                     truncation_risk = True
                     if pg < pages:
                         self._stats["seller_page_empty_early"] += 1
-                    break
+                    if pst is None:
+                        break
+                    continue   # bloco sem preço: as páginas seguintes ainda valem
                 en_prices.extend(pst["en_prices"])
                 en_sellers += pst["en"]
                 if pst["jumbo"]:

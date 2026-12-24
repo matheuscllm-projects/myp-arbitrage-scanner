@@ -76,7 +76,7 @@ commitados no repositório. Configuração e schedules em [`CLAUDE.md`](CLAUDE.m
 
 ## Author
 
-Matheus Chillemi
+Operador
 
 ## Recuperação de falhas de coleta
 

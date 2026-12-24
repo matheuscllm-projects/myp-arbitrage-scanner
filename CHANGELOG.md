@@ -15,7 +15,8 @@ Dois erros de preço no Pokémon. Margem, cortes, câmbio e NM não mudam. Teste
   maior que o último preço visto na página 1 (pode haver oferta menor adiante).
 - **Página de vendedores ilegível (Pokémon, DBZ e One Piece):** se uma página anunciada
   abre sem a lista ou sem nenhum preço, mesmo sendo a última, ela não conta como lida e o
-  aviso `⚠️ EN Trunc` sai.
+  aviso `⚠️ EN Trunc` sai. Se ela abre com a lista, mas sem preço, as páginas seguintes ainda
+  são lidas (24/12).
 - **Aba Summary:** o Top 10 e "Deals Found (clean)" só trazem ofertas limpas. As de versão
   a conferir ou preço a validar seguem na aba `🔥 Deals`, com o motivo; as de versão a
   conferir não ficam mais em verde.
