@@ -225,25 +225,28 @@ def main() -> int:
     # Dedupe por product_url (defensivo — interleaved chunks NÃO deveriam
     # gerar duplicatas, mas se o operador rodar 2 chunks que se sobrepõem
     # acidentalmente, evita inflar o relatório).
-    # Entre chunks vale o primeiro, salvo se só o seguinte tem a versão
-    # confirmada (VERIFIED). Dentro do MESMO chunk, a oferta a conferir e a
-    # VERIFIED da mesma referência são ofertas distintas: ficam as duas, como
-    # no scan direto.
-    best: dict[str, dict[bool, CardData]] = {}
+    # A confirmada é uma por produto e acabamento. No mesmo arquivo, cada oferta a
+    # conferir é identificada por versão anunciada e preço do MYP e todas ficam.
+    # Outro arquivo com a mesma página é releitura: a oferta já vista (mesma versão)
+    # não entra de novo, e vale o primeiro, salvo se só o seguinte tem a confirmada.
+    best: dict[str, dict] = {}
     for chunk_cards in chunks:
-        rows: dict[str, dict[bool, CardData]] = {}
+        rows: dict[str, dict] = {}
         for c in chunk_cards:
             # mesma página pode render mais de um acabamento (versões distintas)
             key = (f"{c.product_url or f'{c.name}|{c.edition}'}"
                    f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
-            rows.setdefault(key, {}).setdefault(c.match_status == "VERIFIED", c)
+            offer = True if c.match_status == "VERIFIED" else (c.myp_finish, c.myp_lowest_en_nm)
+            rows.setdefault(key, {}).setdefault(offer, c)
         for key, found in rows.items():
-            if key not in best:
-                best[key] = found
-            elif True in found and True not in best[key]:
-                best[key] = {**best[key], **found}   # a a conferir antiga fica
-            elif False in found:   # a ordem dos chunks não conta
-                best[key].setdefault(False, found[False])
+            old = best.setdefault(key, {})
+            if True in found and True not in old:   # este arquivo manda nas versões que traz
+                versions = {o[0] for o in found if o is not True}
+                old = best[key] = {o: c for o, c in old.items() if o[0] not in versions}
+            versions = {o[0] for o in old if o is not True}
+            for offer, c in found.items():
+                if offer is True or offer[0] not in versions:
+                    old.setdefault(offer, c)
 
     def page(c):
         return c.product_url or f"{c.name}|{c.edition}"
@@ -252,10 +255,11 @@ def main() -> int:
     for found in best.values():
         # sem status (com ou sem identidade TCG) na página que tem a confirmada:
         # não pode sair como negócio limpo
-        if False in found and not found[False].match_status and page(found[False]) in confirmed:
-            found[False].match_status = "REVIEW"
-            found[False].match_reason = ("versão não confirmada: outra oferta da mesma "
-                                         "carta tem a versão confirmada")
+        for offer, c in found.items():
+            if offer is not True and not c.match_status and page(c) in confirmed:
+                c.match_status = "REVIEW"
+                c.match_reason = ("versão não confirmada: outra oferta da mesma "
+                                  "carta tem a versão confirmada")
     deduped = [c for found in best.values() for c in found.values()]
     duplicates = sum(map(len, chunks)) - len(deduped)
 

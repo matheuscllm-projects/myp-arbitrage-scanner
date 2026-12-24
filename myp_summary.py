@@ -182,6 +182,73 @@ def fmt_pct(v) -> str:
         return "—"
 
 
+# v5.8 (2026-05-16): Top 15 "limpos" exclui agora 3 buckets: supranumerários,
+# truncation-risk E tcg_suspect (Jirachi PR-SM_SM161 caso). Antes Jirachi
+# aparecia como #1 em latest-weekly.md mesmo com TCG inflado 75x.
+def _is_suspect(c) -> bool:
+    return bool(c.get("⚠️ TCG Suspect"))
+
+def _is_rarity_mislabel(c) -> bool:
+    return is_rarity_mislabel(c.get("Card Name"), c.get("Rarity"))
+
+# v5.14.3: "o preço é de verdade?" — fonte canônica = coluna "TCG Source"
+# (real `pokemontcg.io`/`tcgcsv` vs fallback `.estat-tcg`); XLSX antigo
+# (pré-v5.14, sem a coluna) infere pela presença de "TCG US$" (que só o preço
+# real preenche). Definido AQUI (e não mais abaixo, na cobertura) porque agora
+# gateia também `deals_clean`. Definição ÚNICA — não duplicar.
+# v5.15: tcgcsv.com é a SEGUNDA fonte de preço REAL (a que funciona no CI). O
+# rótulo `real (tcgcsv)` NÃO contém "pokemontcg" → precisa ser reconhecido
+# explicitamente como real, senão o gate de honestidade o trataria como
+# fallback e jogaria deals reais do CI pro balde "validar manualmente".
+def _is_real(c) -> bool:
+    src = c.get("TCG Source")
+    if src is not None and str(src).strip() != "":
+        s = str(src).lower()
+        return "pokemontcg" in s or "tcgcsv" in s
+    return c.get("TCG US$") not in (None, "", "—")
+
+# v5.14.3 (fix BLOCKER de honestidade): um "deal limpo" precisa de preço REAL.
+# Um preço FALLBACK (.estat-tcg) tem margem NÃO-confiável por definição (o
+# próprio v5.11 nasceu pra não confiar nele). Um fallback inflado SEM última
+# venda (o gate de `tcg_suspect` é pulado quando não há última venda) vazava
+# pro Top-50 como compra "limpa" com margem ilusória (caso Darumaka: .estat-tcg
+# R$2867 vs MYP R$60 → 4678%). Agora fallback sai do balde limpo e vai pro
+# balde dedicado `deals_fallback` ("validar manualmente"). Regra dura do
+# CLAUDE.md: "Nunca trate fallback como real".
+# v5.20 (pendencias#10): "o preço é da VERSÃO certa?" — coluna "Match
+# Status" do XLSX. REVIEW = o join tcgcsv não achou produto/acabamento
+# únicos (variante Poké Ball/Master Ball, acabamento MYP sem subtype TCG,
+# denominador divergente…) e usou a referência CONSERVADORA (menor preço
+# entre os candidatos). Preço é real, mas a variante precisa de validação
+# → sai do balde limpo e vai pro balde dedicado `deals_review`. XLSX antigo
+# (sem a coluna) → nunca REVIEW (comportamento legado).
+# 1 só vendedor EN + páginas de vendedores não lidas: a planilha já tirava
+# da aba de deals (possível carta em outro idioma); a entrega mostrava como limpo.
+def _is_unsure_seller(c) -> bool:
+    return bool(c.get("⚠️ Single Seller")) and bool(c.get("⚠️ EN Trunc"))
+
+def _is_review(c) -> bool:
+    return (str(c.get("Match Status") or "").strip().upper() == "REVIEW"
+            or _is_unsure_seller(c))
+
+# Sinais contra oferta falsa (colunas do XLSX; planilha antiga → sem sinal).
+def _price_reasons(c) -> list:
+    out = []
+    if c.get("⚠️ Possível Lixo"):
+        out.append("oferta abaixo da metade da referência")
+    if c.get("⚠️ Ref Volátil"):
+        out.append(f"referência instável: menor anúncio no TCGplayer "
+                   f"{fmt_usd(c.get('TCG Low US$'))}, referência {fmt_usd(c.get('TCG US$'))}")
+    return out
+
+
+def is_clean(c: dict) -> bool:
+    """Linha da planilha que pode sair como negócio limpo. Regra única: a aba
+    Summary da planilha e a entrega contam por aqui."""
+    return (not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
+            and not _is_review(c) and not _price_reasons(c))
+
+
 def build_markdown(xlsx: str, output: str, scan_type: str,
                    run_id: str = "",
                    repo: str = "matheus-tcg/myp-arbitrage-scanner") -> int:
@@ -245,70 +312,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     deals = [c for c in all_cards if margem_passa(c.get(COL_MARGEM), deal_floor)]
     deals_sorted = sorted(deals, key=lambda c: c.get(COL_MARGEM) or 0, reverse=True)
 
-    # v5.8 (2026-05-16): Top 15 "limpos" exclui agora 3 buckets: supranumerários,
-    # truncation-risk E tcg_suspect (Jirachi PR-SM_SM161 caso). Antes Jirachi
-    # aparecia como #1 em latest-weekly.md mesmo com TCG inflado 75x.
-    def _is_suspect(c) -> bool:
-        return bool(c.get("⚠️ TCG Suspect"))
-
-    def _is_rarity_mislabel(c) -> bool:
-        return is_rarity_mislabel(c.get("Card Name"), c.get("Rarity"))
-
-    # v5.14.3: "o preço é de verdade?" — fonte canônica = coluna "TCG Source"
-    # (real `pokemontcg.io`/`tcgcsv` vs fallback `.estat-tcg`); XLSX antigo
-    # (pré-v5.14, sem a coluna) infere pela presença de "TCG US$" (que só o preço
-    # real preenche). Definido AQUI (e não mais abaixo, na cobertura) porque agora
-    # gateia também `deals_clean`. Definição ÚNICA — não duplicar.
-    # v5.15: tcgcsv.com é a SEGUNDA fonte de preço REAL (a que funciona no CI). O
-    # rótulo `real (tcgcsv)` NÃO contém "pokemontcg" → precisa ser reconhecido
-    # explicitamente como real, senão o gate de honestidade o trataria como
-    # fallback e jogaria deals reais do CI pro balde "validar manualmente".
-    def _is_real(c) -> bool:
-        src = c.get("TCG Source")
-        if src is not None and str(src).strip() != "":
-            s = str(src).lower()
-            return "pokemontcg" in s or "tcgcsv" in s
-        return c.get("TCG US$") not in (None, "", "—")
-
-    # v5.14.3 (fix BLOCKER de honestidade): um "deal limpo" precisa de preço REAL.
-    # Um preço FALLBACK (.estat-tcg) tem margem NÃO-confiável por definição (o
-    # próprio v5.11 nasceu pra não confiar nele). Um fallback inflado SEM última
-    # venda (o gate de `tcg_suspect` é pulado quando não há última venda) vazava
-    # pro Top-50 como compra "limpa" com margem ilusória (caso Darumaka: .estat-tcg
-    # R$2867 vs MYP R$60 → 4678%). Agora fallback sai do balde limpo e vai pro
-    # balde dedicado `deals_fallback` ("validar manualmente"). Regra dura do
-    # CLAUDE.md: "Nunca trate fallback como real".
-    # v5.20 (pendencias#10): "o preço é da VERSÃO certa?" — coluna "Match
-    # Status" do XLSX. REVIEW = o join tcgcsv não achou produto/acabamento
-    # únicos (variante Poké Ball/Master Ball, acabamento MYP sem subtype TCG,
-    # denominador divergente…) e usou a referência CONSERVADORA (menor preço
-    # entre os candidatos). Preço é real, mas a variante precisa de validação
-    # → sai do balde limpo e vai pro balde dedicado `deals_review`. XLSX antigo
-    # (sem a coluna) → nunca REVIEW (comportamento legado).
-    # 1 só vendedor EN + páginas de vendedores não lidas: a planilha já tirava
-    # da aba de deals (possível carta em outro idioma); a entrega mostrava como limpo.
-    def _is_unsure_seller(c) -> bool:
-        return bool(c.get("⚠️ Single Seller")) and bool(c.get("⚠️ EN Trunc"))
-
-    def _is_review(c) -> bool:
-        return (str(c.get("Match Status") or "").strip().upper() == "REVIEW"
-                or _is_unsure_seller(c))
-
-    # Sinais contra oferta falsa (colunas do XLSX; planilha antiga → sem sinal).
-    def _price_reasons(c) -> list:
-        out = []
-        if c.get("⚠️ Possível Lixo"):
-            out.append("oferta abaixo da metade da referência")
-        if c.get("⚠️ Ref Volátil"):
-            out.append(f"referência instável: menor anúncio no TCGplayer "
-                       f"{fmt_usd(c.get('TCG Low US$'))}, referência {fmt_usd(c.get('TCG US$'))}")
-        return out
-
-    deals_clean = [
-        c for c in deals_sorted
-        if not _is_rarity_mislabel(c) and not _is_suspect(c) and _is_real(c)
-        and not _is_review(c) and not _price_reasons(c)
-    ]
+    deals_clean = [c for c in deals_sorted if is_clean(c)]
     # Versão certa, mas preço estranho. Quem também é REVIEW fica só no balde de
     # variante, com os dois motivos (cada deal em UM balde).
     deals_price = [

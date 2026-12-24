@@ -2638,6 +2638,9 @@ class MYPScraper:
                 self._stats["tcg_from_myp_fallback"] += 1
                 self._attribute_fallback(card.name, edition_name)
 
+        # versão que a linha principal mostra, guardada antes do aviso de preço
+        shown = ((card.tcg_product_id, card.tcg_finish)
+                 if card.match_status == "VERIFIED" else None)
         if card.en_unread:   # depois da cotação, que grava o status
             card.match_status = "REVIEW"
             card.match_reason = "; ".join(filter(None, (card.match_reason, UNREAD_NOTE)))
@@ -2717,7 +2720,7 @@ class MYPScraper:
             )
 
         self._finish_deals = self._finish_deals_for(
-            card, en_offers, edition_name, name_en, page_text, unread_from)
+            card, en_offers, edition_name, name_en, page_text, unread_from, shown)
         return card
 
     @staticmethod
@@ -2743,7 +2746,8 @@ class MYPScraper:
 
     def _finish_deals_for(self, card: CardData, en_offers: list, edition_name: str,
                           name_en: str, page_text: str,
-                          unread_from: Optional[float] = None) -> list:
+                          unread_from: Optional[float] = None,
+                          shown: Optional[tuple] = None) -> list:
         """Deals em OUTRO acabamento da mesma página.
 
         A página mistura as versões (Normal, Reverse Holo…) e a linha principal
@@ -2758,9 +2762,7 @@ class MYPScraper:
             by_label.setdefault(label, []).append(price)
         if not self.fx_usd_brl or len(by_label) < 2:
             return []
-        out, seen = [], set()
-        if card.match_status == "VERIFIED":   # versão que a linha principal já mostra
-            seen.add((card.tcg_product_id, card.tcg_finish))
+        out, seen = [], {shown} if shown else set()
         for label, prices in sorted(by_label.items(), key=lambda kv: min(kv[1])):
             q = self._tcgcsv_quote(card.name, edition_name, [label], alt_names=[name_en])
             if q is None:
@@ -3458,10 +3460,11 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=5, column=2, value="English (EN)").font = normal
     ws3.cell(row=6, column=1, value="Total EN Cards").font = label_font
     ws3.cell(row=6, column=2, value=len(cards)).font = normal
-    # Limpos = sem versão a conferir e sem preço a validar (iguais à entrega);
+    # Limpos pela mesma regra da entrega, lida da linha que ela vai ler;
     # os demais seguem na aba 🔥 Deals com o motivo.
-    clean = [d for d in deals if d.match_status != "REVIEW"
-             and not (d.flag_lixo or d.flag_ref_volatil)]
+    from myp_summary import is_clean   # tardio: myp_summary importa este módulo
+    clean = [d for i, d in enumerate(deals, 2)
+             if is_clean(dict(zip(headers, (c.value for c in ws1[i]))))]
     ws3.cell(row=7, column=1, value="Deals Found (clean)").font = label_font
     ws3.cell(row=7, column=2, value=len(clean)).font = bold_green
     # v5.8: surface TCG suspects + truncation risks no Summary

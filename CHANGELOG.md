@@ -1,5 +1,16 @@
 # Changelog
 
+## Identidade da oferta e uma só regra de "limpo" (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam.
+- **Juntar chunks:** duas ofertas a conferir do mesmo produto (versão anunciada ou preço
+  diferente) viravam uma. Agora ficam as duas. Outro arquivo com a mesma página conta como
+  releitura: a versão já vista não entra de novo.
+- **Scan direto:** com preço ilegível na página, a oferta principal saía duas vezes.
+- **Limpos:** a aba Summary usa a mesma regra da entrega (`myp_summary.is_clean`); referência
+  de reserva (`.estat-tcg`) deixa de contar como limpa na planilha.
+- **DBZ e One Piece:** linha `⚠️ SEM PREÇO` não ganha cor na margem.
+
 ## Oferta em inglês sem preço e linha sem identidade (2026-12-24)
 
 Margem, cortes, câmbio e NM não mudam. Testes em `test_p1_missao_2026_12_24.py` (offline).

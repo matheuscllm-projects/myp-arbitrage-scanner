@@ -1091,7 +1091,9 @@ def generate_op_xlsx(cards: list[OpCardData], semref: list[OpSemRefRow],
                 cell.number_format = "0.00%"   # informativo
             if col == margin_col and v is not None:
                 cell.number_format = "0.00%"
-                if margem_passa(v, 0.50):
+                if c.en_unread:
+                    pass   # "SEM PREÇO": a margem pode ser falsa, sem cor
+                elif margem_passa(v, 0.50):
                     cell.fill = green_fill
                 elif margem_passa(v, threshold):
                     cell.fill = yellow_fill

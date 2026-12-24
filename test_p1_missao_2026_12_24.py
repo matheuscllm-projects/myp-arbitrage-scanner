@@ -104,3 +104,63 @@ def test_linha_sem_identidade_de_outra_pagina_nao_muda(monkeypatch, tmp_path):
 def test_oferta_a_conferir_nao_some_entre_arquivos(monkeypatch, tmp_path, a, b):
     got = _agrega(monkeypatch, tmp_path, [_linha(a, 60.0)], [_linha(b, 70.0)])
     assert got == sorted([(a or R, 60.0), (b or R, 70.0)])
+
+
+# --- revisão do e15e647: identidade da oferta e uma só regra de "limpo" -----------
+def test_duas_ofertas_a_conferir_do_mesmo_produto_ficam_as_duas_e_a_repetida_sai_uma(monkeypatch, tmp_path):
+    altered = _linha(R, 60.0, myp_finish="Altered Art")
+    normal = _linha(R, 70.0, myp_finish="Normal")
+    esperado = [(R, 60.0), (R, 70.0)]
+    assert _agrega(monkeypatch, tmp_path, [altered, normal]) == esperado
+    assert _agrega(monkeypatch, tmp_path, [altered, normal], [altered, normal]) == esperado
+    assert _agrega(monkeypatch, tmp_path, [altered], [normal]) == esperado
+
+
+def test_oferta_principal_nao_sai_duas_vezes_com_preco_ilegivel():
+    sc, cards = _scan(_seller_row("Inglês", NM, "170,00", foil="Reverse"),
+                      _seller_row("Inglês", NM, "200,00") + SEM_PRECO)
+    vistos = [(c.tcg_product_id, c.tcg_finish, c.myp_lowest_en_nm) for c in cards]
+    assert vistos and len(vistos) == len(set(vistos)), vistos
+
+
+def _conjunto():
+    return [_linha(V, 70.0, product_url="https://x/limpo"),
+            _linha(V, 71.0, product_url="https://x/reserva", tcg_source="myp_estat", tcg_real_usd=None),
+            _linha(R, 72.0, product_url="https://x/conferir"),
+            _linha(V, 73.0, product_url="https://x/lixo", flag_lixo=True),
+            _linha(V, 74.0, product_url="https://x/um-vendedor", single_en_seller_risk=True, en_truncation_risk=True)]
+
+
+def _totais(xlsx, tmp_path):
+    from openpyxl import load_workbook
+    ws = load_workbook(xlsx)["Summary"]
+    planilha = next(r[1].value for r in ws.iter_rows() if r[0].value == "Deals Found (clean)")
+    linhas = [r[0].value for r in ws.iter_rows(min_row=11)]
+    md = _summary(xlsx, tmp_path)
+    resumo = int(md.split("**Limpos (preço real):** ")[1].split()[0])
+    return planilha, resumo, len([x for x in linhas if x])
+
+
+def test_limpos_batem_entre_planilha_resumo_e_consolidado(monkeypatch, tmp_path):
+    from myp_arbitrage_scanner import generate_xlsx
+    direto = tmp_path / "direto.xlsx"
+    generate_xlsx(_conjunto(), str(direto), 0.30)
+    assert _totais(direto, tmp_path) == (1, 1, 1)
+    _agrega(monkeypatch, tmp_path, _conjunto(), _conjunto())
+    assert _totais(tmp_path / "full.xlsx", tmp_path) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("scanner", ["dbz", "op"])
+def test_dbz_e_op_linha_sem_preco_nao_fica_verde(monkeypatch, tmp_path, scanner):
+    from openpyxl import load_workbook
+    import myp_dbz_scanner as d
+    import myp_op_scanner as o
+    html = f"<html><body>{_marketplace_container(_seller_row('Português', NM, '230,00') + SEM_PRECO)}</body></html>"
+    card = _dbz_op(monkeypatch, scanner, html)
+    card.margin_pct = 0.60
+    gravar = d.generate_dbz_xlsx if scanner == "dbz" else o.generate_op_xlsx
+    xlsx = tmp_path / "x.xlsx"
+    gravar([card], [], str(xlsx), 0.30, 5.0)
+    ws = load_workbook(xlsx).worksheets[0]
+    col = [c.value for c in ws[1]].index(COL_MARGEM) + 1
+    assert ws.cell(row=2, column=col).fill.fill_type is None
