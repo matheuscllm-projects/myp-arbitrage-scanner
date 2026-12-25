@@ -142,3 +142,40 @@ def test_regua_mostra_o_corte_com_decimais(tmp_path):
     ws = load_workbook(path)["All EN Cards"]
     linha = dict(zip([c.value for c in ws[1]], [c.value for c in ws[2]]))
     assert linha["Régua"] == "margem abaixo do corte de 32.5%"
+
+
+def _pokemon_nome(pt, en, produto):
+    sc = MYPScraper.__new__(MYPScraper)
+    sc._cid_for = lambda *a: "x-1"
+    sc._tcgcsv_candidates = {"x-1": [{"product_id": 1, "name": produto, "name_norm": m.normalize_card_name(produto),
+                                      "number": "25/198", "den": 198, "prices": {"Normal": 10.0}, "mid_subs": set(), "lows": {}}]}
+    return sc._tcgcsv_quote(f"{pt} (025/198)", "Set", [""], alt_names=[en])["status"]
+
+
+@pytest.mark.parametrize("extra", ["Championship", "Xyzzy", "Gold Star"])
+@pytest.mark.parametrize("alt", ["Pikachu", ""])
+def test_palavra_do_nome_em_portugues_nao_some(extra, alt):
+    assert _pokemon_nome(f"Pikachu {extra}", alt, "Pikachu") == "REVIEW"
+
+
+def test_treinador_traduzido_limpo_continua_limpo_e_com_staff_nao():
+    assert _pokemon_nome("Pesquisa de Professores", "Professor's Research", "Professor's Research") == "VERIFIED"
+    assert _pokemon_nome("Pesquisa de Professores Staff", "Professor's Research", "Professor's Research") == "REVIEW"
+
+
+@pytest.mark.parametrize("jogo", ["dbz", "op"])
+def test_nome_bilingue_de_dbz_e_op_nao_perde_o_portugues(monkeypatch, jogo):
+    idx = _indice(monkeypatch, jogo, [("Goku", {"Normal": 3.0})])
+    codigo = "FB01-001" if jogo == "dbz" else "OP01-025"
+    sc = _scraper(jogo)
+    html = (f'<html><body><h1>Goku Championship ({codigo})Goku</h1><table class="table-striped table-bordered">'
+            f'{_seller_row("Inglês", NM, "100,00", foil="Normal")}</table></body></html>')
+    monkeypatch.setattr(sc, "_get", lambda url, save_debug=False: BeautifulSoup(html, "lxml"))
+    ed = {"title": "Set", "section": "dbsfusion" if jogo == "dbz" else "onepiece"}
+    if jogo == "dbz":
+        sc.indices = {cat: idx for _s, cat in sc.sections}
+        carta = sc.scrape_dbz_product("u", ed, sc.sections[0][1], 1, 50.0)
+    else:
+        sc.op_index = idx
+        carta = sc.scrape_op_product("u", ed, 1, 50.0)
+    assert "championship" in carta.finish_doubt

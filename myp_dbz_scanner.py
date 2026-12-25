@@ -799,6 +799,7 @@ class MYPDbzScraper(MYPScraper):
             return None
 
         display, h1_code, en_name = split_myp_title(h1txt)
+        h1_inteiro = " ".join(h1txt.split())
         # campo "Código" da página (dbsm_bt1-073_spr / dbsf_fb01_fb01-139p1):
         # ÚNICA fonte de código no dbsmasters + traz o sufixo de variante.
         field_code, variant_token = parse_myp_product_code(
@@ -815,8 +816,8 @@ class MYPDbzScraper(MYPScraper):
             variant_token = None
         if code_raw and code_raw.lower() not in display.lower():
             display = f"{en_name} - {code_raw}" if en_name else code_raw
-        if variant_token:
-            display = f"{display} ({variant_token.upper()})"
+        variante = f" ({variant_token.upper()})" if variant_token else ""
+        display += variante
 
         # referência ANTES dos sellers: barata (índice local) e alimenta o
         # cost-gate da paginação (só pagina quem ainda pode virar deal).
@@ -932,7 +933,8 @@ class MYPDbzScraper(MYPScraper):
             if entry is None:
                 return "", []
             return finish_rule.check_entry([label], display, entry, (primary, secondary),
-                                           f"{edition['title']} {code_norm or ''}")
+                                           f"{edition['title']} {code_norm or ''}",
+                                           offer=finish_rule.offer_words(h1_inteiro + variante, en_name))
 
         subtype, doubts = quote(offers[0][1])
 

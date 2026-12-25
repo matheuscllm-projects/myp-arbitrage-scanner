@@ -9,6 +9,9 @@ Testes em `test_r9_2026_12_24.py` e `test_palavra_que_sobra.py` (offline).
 - DBZ e One Piece: oferta mais cara que o topo da página 1, sem paginação, fica como incompleta; sem referência,
   todas as ofertas vão para a aba; irmãs comparadas pelo código normalizado.
 - Empate de preço, motivo da revalidação em "All EN Cards", guarda de zero linhas e corte com decimais.
+- Nome em inglês contido no português (Pokémon): compara o português inteiro. Nome traduzido (treinador): inglês,
+  "(...)", o que vem depois do número e os termos conhecidos. Limite: palavra nova em nome traduzido passa.
+- Rótulo "Full Art" vai a conferir quando o produto não diz; isso pode tirar cartas caras.
 - Limite: título só em português, sem o nome em inglês, sobra inteiro e vai a conferir.
 
 ## Aviso de vendas, carta comum x versão e termos novos (2026-12-24)

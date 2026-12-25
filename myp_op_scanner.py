@@ -675,6 +675,7 @@ class MYPOpScraper(MYPScraper):
             return None
 
         display, h1_code, en_name = split_myp_title(h1txt)
+        h1_inteiro, variante = " ".join(h1txt.split()), ""
         # campo "Código" da página (one_st-35_op13-004): fonte PRIMÁRIA do
         # código (o h1 nem sempre traz — "Monkey.D.Dragon"). O marcador de
         # variante é IGNORADO no join (não-confiável — ver cabeçalho); quem
@@ -797,7 +798,8 @@ class MYPOpScraper(MYPScraper):
             if entry is None:
                 return "", []
             return finish_rule.check_entry([label], display, entry, (self.op_index,),
-                                           f"{edition['title']} {code_norm or ''}")
+                                           f"{edition['title']} {code_norm or ''}",
+                                           offer=finish_rule.offer_words(h1_inteiro + variante, en_name))
 
         subtype, doubts = quote(offers[0][1])
 

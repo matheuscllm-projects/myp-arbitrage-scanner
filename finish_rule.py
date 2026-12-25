@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from palavra_que_sobra import finishes, leftover
+from palavra_que_sobra import finishes, leftover, words
 
 FOIL_DOUBT = "Foil com mais de um acabamento possível"
 NO_LABEL_DOUBT = "sem rótulo, mais de um acabamento possível"
@@ -48,6 +48,39 @@ NEUTRO = "comum padrao regular normal sem foil ingles nm quase nova"
 
 def _canon(text) -> str:
     return re.sub(r"(?i)\b(alternate art|alt art)\b", "parallel", str(text or ""))
+
+
+# Rede SÓ para nome traduzido: o resto do nome em português não dá para comparar com o produto em inglês, então os
+# termos conhecidos são procurados nele. Limite: palavra nova, fora desta lista, num nome traduzido passa.
+_TERM_RE = re.compile(
+    r"\b(cosmos|cracked ice|stamp|master ball|poke ball|energy symbol|prize pack|staff|winner|finalist|judge|"
+    r"prerelease|parallel|manga|jumbo|oversize|shadowless|league|exclusive|mirror|altered|error|misprint|"
+    r"1st edition|gold|box topper|championships?|anniversary|galaxy|spr|wanted poster|metal card)\b")
+_SAME = ((r"\b(alternate art|alt art)\b", "parallel"), (r"\bstamped\b", "stamp"),
+         (r"\bmasterball\b|\bbola mestre\b", "master ball"), (r"\bpokeball\b", "poke ball"),
+         (r"\b(first edition|1a edicao|1st ed|1a ed)\b", "1st edition"), (r"\bpre release\b", "prerelease"),
+         (r"\boversized\b", "oversize"))
+_NUMBER = re.compile(r"\(?\b[A-Z]{0,3}\d+\s*/\s*[A-Z]{0,3}\d+\b\)?|\(?\b[A-Z]+\d*-\d+[a-z]?\b\)?|\s-\s")
+
+
+def _terms(text) -> list[str]:
+    t = fold(text)
+    for pattern, word in _SAME:
+        t = re.sub(pattern, word, t)
+    return _TERM_RE.findall(t)
+
+
+def offer_words(pt, en) -> str:
+    """O que comparar, palavra a palavra, com o produto (nome em inglês). Se o nome em inglês está dentro do
+    português (nome de Pokémon é igual), vale o português INTEIRO. Nome traduzido: o inglês, os "(...)" do
+    português, o que vem depois do número ou de " - " e os termos conhecidos do resto."""
+    pt, en = str(pt or ""), str(en or "")
+    if not en or set(words(en)) <= set(words(pt)):
+        return pt or en
+    cut = _NUMBER.search(pt)
+    head, tail = (pt[:cut.start()], pt[cut.end():]) if cut else (pt, "")
+    text = " ".join([en, *re.findall(r"\([^()]*\)", head), tail])
+    return " ".join([text, *(t for t in _terms(head) if t not in _terms(text))])
 
 
 def _qualifiers(title, product_name) -> set[str]:
@@ -154,7 +187,7 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
     return sub, reasons
 
 
-def check_entry(labels, title: str, entry: dict, indexes, neutral: str = "") -> tuple[str, list[str]]:
+def check_entry(labels, title: str, entry: dict, indexes, neutral: str = "", offer: str | None = None) -> tuple[str, list[str]]:
     """`check` para o índice do Dragon Ball e do One Piece. Irmãos: mesmo grupo e número (starter deck
     reimprime o código com preço próprio); versão qualificada também se compara com os outros grupos."""
     qualified = bool(_qualifiers(entry["name"], ""))
@@ -164,7 +197,7 @@ def check_entry(labels, title: str, entry: dict, indexes, neutral: str = "") -> 
     siblings = [(e["name"], min(e["prices"].values()) if e["prices"] else None)
                 for e in iguais if qualified or e["group_id"] == entry.get("group_id")]
     return check(labels, title, entry["name"], entry.get("subs", ()), entry["prices"], siblings, by_name=True,
-                 neutral=f"{neutral} {entry.get('number') or ''} {entry.get('code') or ''}",
+                 neutral=f"{neutral} {entry.get('number') or ''} {entry.get('code') or ''}", offer=offer,
                  unique=not any(e["group_id"] == entry.get("group_id") for e in iguais))
 
 

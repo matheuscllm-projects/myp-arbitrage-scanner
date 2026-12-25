@@ -560,12 +560,6 @@ def _ascii_fold(text) -> str:
     return re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
 
 
-def _offer_words(card_name, alt_names) -> str:
-    """O que comparar com o produto em inglês: o nome em inglês do título e os "(...)" do nome em português."""
-    en = next((n for n in alt_names or [] if n), "")
-    return " ".join([en, *re.findall(r"\([^()]*\)", card_name or "")]) if en else str(card_name or "")
-
-
 def normalize_card_name(name) -> str:
     """Nome canônico p/ comparar MYP × tcgcsv.
 
@@ -2169,7 +2163,7 @@ class MYPScraper:
             sub, doubts = finish_rule.check(
                 labels, " ".join(filter(None, [card_name, *(alt_names or [])])), ident["name"],
                 set(priced) | set(ident.get("subs", ())), priced, siblings,
-                offer=_offer_words(card_name, alt_names), neutral=f"{edition_name} {myp_num}",
+                offer=finish_rule.offer_words(card_name, next((n for n in alt_names or [] if n), "")), neutral=f"{edition_name} {myp_num}",
                 unique=bool(den_ok) and len(cands) == 1)
             if review or doubts:
                 reason = "; ".join([*doubts, *review, how]) + " → ref = menor preço compatível"
