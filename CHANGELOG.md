@@ -1,5 +1,12 @@
 # Changelog
 
+## r10: pré-venda, ano no anúncio e Nidoran (2026-12-24)
+
+Testes em `test_r10_2026_12_24.py` (offline).
+- "Pré-venda", "pre order" e "pre sale" não são termo de versão; ♀/♂, "F"/"M" (no Nidoran) e "fêmea"/"macho" viram palavra.
+- Ano escrito só no anúncio, fora da edição, do código e do número da carta, vai a conferir.
+- Regra de versão sobe para "r10": planilha r9 é recusada.
+
 ## Palavra que sobra = a conferir (2026-12-24)
 
 Testes em `test_r9_2026_12_24.py` e `test_palavra_que_sobra.py` (offline).

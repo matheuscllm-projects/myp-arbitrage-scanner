@@ -61,3 +61,16 @@ def test_arte_que_so_o_produto_diz(title, product, neutral):
                                    "Xyzzy"])
 def test_padrao_e_tiragem_sobram_mesmo_com_produto_unico(extra):
     assert leftover("Pikachu 1/100", f"Pikachu {extra}", "1/100", only_product=True)[1]
+
+
+@pytest.mark.parametrize("said", ["[Pré-Venda] Goku", "Goku pre venda", "Goku PRÉ VENDA", "Goku Pre-Order", "Preorder Goku"])
+def test_pre_venda_nao_e_versao(said):
+    assert leftover(said, "Goku") == ([], []) == leftover("Goku", said)
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("Nidoran♀", "Nidoran ♀", True), ("Nidoran♀", "Nidoran F", True), ("Nidoran♂", "Nidoran (M)", True), ("Nidoran Fêmea", "Nidoran♀", True),
+    ("Nidoran Macho", "Nidoran Male", True), ("Nidoran♀", "Nidoran♂", False), ("Nidoran F", "Nidoran M", False), ("Nidoran", "Nidoran♂", False),
+    ("Nidoran♀\ufe0f", "Nidoran♀", True)])
+def test_sexo_do_nidoran(a, b, same):
+    assert (leftover(a, b) == ([], [])) is same

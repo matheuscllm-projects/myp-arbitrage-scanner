@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from palavra_que_sobra import finishes, leftover, words
+from palavra_que_sobra import _YEAR, finishes, leftover, words
 
 FOIL_DOUBT = "Foil com mais de um acabamento possível"
 NO_LABEL_DOUBT = "sem rótulo, mais de um acabamento possível"
@@ -60,6 +60,7 @@ _SAME = ((r"\b(alternate art|alt art)\b", "parallel"), (r"\bstamped\b", "stamp")
          (r"\bmasterball\b|\bbola mestre\b", "master ball"), (r"\bpokeball\b", "poke ball"),
          (r"\b(first edition|1a edicao|1st ed|1a ed)\b", "1st edition"), (r"\bpre release\b", "prerelease"),
          (r"\boversized\b", "oversize"))
+_FRACTION = re.compile(r"\b[A-Za-z]{0,3}\d+\s*/\s*[A-Za-z]{0,3}\d+\b")   # "199/2021" é número de carta, não ano
 _NUMBER = re.compile(r"\(?\b[A-Z]{0,3}\d+\s*/\s*[A-Z]{0,3}\d+\b\)?|\(?\b[A-Z]+\d*-\d+[a-z]?\b\)?|\s-\s")
 
 
@@ -123,6 +124,9 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
     if by_name:
         texto, produto = _canon(texto), _canon(produto)
     so_oferta, so_produto = leftover(texto, produto, f"{NEUTRO} {neutral}", only_product=unique)
+    # ano só no anúncio (a função comum o dá como neutro; no MYP é dúvida), fora o da edição, do código e do número
+    anos = {w for w in words(_FRACTION.sub(" ", texto)) if _YEAR.fullmatch(w)} - set(words(f"{produto} {neutral}"))
+    so_oferta = sorted({*so_oferta, *anos})
     if so_oferta:
         reasons.append("termo de versão sem preço próprio: " + ", ".join(so_oferta))
     if so_produto:
@@ -202,7 +206,7 @@ def check_entry(labels, title: str, entry: dict, indexes, neutral: str = "", off
 
 
 # Planilha gravada por outra regra não diz se a linha passou por esta: refaça o scan (o arquivo fica).
-RULE_COLUMN, RULE = "Regra de versão", "r9"
+RULE_COLUMN, RULE = "Regra de versão", "r10"
 
 
 def require_rule(headers, strict: bool = False, rows=()) -> None:

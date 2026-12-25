@@ -10,6 +10,9 @@ import unicodedata
 
 # Grafias da mesma coisa, na ordem: a forma longa antes da curta. Valem sobre o texto já dobrado (sem acento, minúsculo).
 _SAME = tuple((re.compile(p), w) for p, w in (
+    (r"\bpre[\s-]*(?:venda|order|sale)\b", " "),                                   # condição de venda, não versão
+    (r"♀|\b(?:female|femea)\b|(?<=\bnidoran)\s*\(?\bf\b", " female "),
+    (r"♂|\b(?:male|macho)\b|(?<=\bnidoran)\s*\(?\bm\b", " male "),
     (r"\bnon[\s-]*rev(?:erse)?\b[\s-]*(?:holo\w*|foil)?", " nonreverse "),
     (r"\b(?:non|not|no|nao|sem)[\s-]*(?:holo(?:foil|graphic|grafica)?|foil)\b", " nonholo "),
     (r"\b(?:reverse|rev|rvs|r)\b[\s./-]*(?:holo(?:foil|graphic)?|foil)\b|\brev(?:erse)?(?:holo|foil)\b|\br\s*/\s*h\b|\brh\b|\brvs\b|\brev\b", " reverse "),
