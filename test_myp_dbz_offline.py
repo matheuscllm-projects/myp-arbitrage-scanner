@@ -37,7 +37,6 @@ from myp_dbz_scanner import (
     normalize_code,
     parse_myp_product_code,
     parse_threshold,
-    pick_subtype,
     ref_volatile,
     resolve_edition_group,
     split_edition_title,
@@ -254,16 +253,6 @@ def test_parse_threshold_percent_inteiro():
     assert parse_threshold(30) == 0.30      # convenção MYP
     assert parse_threshold(45) == 0.45
     assert parse_threshold(0.3) == 0.3      # fração aceita com warning
-
-
-def test_pick_subtype_conservador():
-    # menor market entre subtipos (nunca superestima a margem)
-    assert pick_subtype({"Normal": 2.0, "Foil": 10.0}) == ("Normal", 2.0)
-    assert pick_subtype({"Normal": 2.0, "Foil": 10.0}, prefer_foil=True) == \
-        ("Foil", 10.0)
-    assert pick_subtype({"Foil": 10.0}) == ("Foil", 10.0)
-    assert pick_subtype({}) is None
-    assert pick_subtype({"Normal": None}) is None   # sem market → nunca inventa
 
 
 def test_ref_volatile():
@@ -528,13 +517,13 @@ def test_xlsx_estrutura_e_threshold():
     with tempfile.TemporaryDirectory() as td:
         out = _build_xlsx(Path(td))
         wb = load_workbook(out, data_only=True)
-        assert set(wb.sheetnames) == {"All EN Cards", "Sem Ref TCG", "Summary"}
+        assert set(wb.sheetnames) == {"All EN Cards", "A conferir", "Sem Ref TCG", "Summary"}
         summary = {str(r[0]): r[1] for r in wb["Summary"].iter_rows(values_only=True)}
         assert summary["Margin Threshold"] == "30%"
         assert summary["Total EN Cards"] == 5
         assert summary["Sem Ref TCG"] == 1
-        # Deals ≥30%: clean, lixo, volatil, trunc (0.55) — abaixo (0.10) não
-        assert summary["Deals Found"] == 4
+        # Deals ≥30%: só clean; lixo, volatil e trunc vão a conferir; abaixo (0.10) é régua
+        assert (summary["Deals Found"], summary["A conferir"]) == (1, 3)
         headers = [c.value for c in wb["All EN Cards"][1]]
         for h in ("Card Name", "Código", "TCG US$", "TCG Source", "Margem venda %",
                   "URL", "TCG URL", "⚠️ Possível Lixo", "⚠️ Ref Volátil"):
@@ -553,7 +542,7 @@ def test_summary_markdown_buckets_e_links():
         assert "## 🟢 Deals limpos" in md
         assert "## 🚨 REVISAR" in md
         assert "## ⚠️ Sem referência TCG" in md
-        assert "## 🚨 EN truncation risk" in md
+        assert "lista de vendedores lida pela metade" in md.split("## 🚨 REVISAR")[1]
         # 2 links em linha de deal (contrato de entrega do repo)
         clean_line = next(l for l in md.splitlines()
                           if "Broly, The Rampaging Horror" in l and "**" in l)

@@ -52,7 +52,7 @@ def test_scraper_usa_venda_e_roi_informativo():
     from openpyxl import load_workbook
     c = CardData(name="X (001/100)", edition="E", myp_lowest_en_nm=70.0,
                  tcg_player_price=100.0, margin_brl=30.0, margin_pct=margem_venda(100.0, 70.0),
-                 roi_pct=roi(100.0, 70.0))
+                 roi_pct=roi(100.0, 70.0), tcg_source="tcgcsv", match_status="VERIFIED", en_nm_sellers=3)
     p = "_tmp_margem.xlsx"
     try:
         generate_xlsx([c], p, 0.30)
@@ -74,7 +74,7 @@ def _pk(name, compra, ref):
                     product_url=f"https://x/{name}", myp_lowest_en_nm=compra,
                     tcg_player_price=ref, margin_brl=ref - compra,
                     margin_pct=margem_venda(ref, compra), roi_pct=roi(ref, compra),
-                    en_nm_sellers=3, tcg_source="tcgcsv", last_updated="x")
+                    en_nm_sellers=3, tcg_source="tcgcsv", match_status="VERIFIED", last_updated="x")
 
 
 def _dbz(cls, name, compra, ref):

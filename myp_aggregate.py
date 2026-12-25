@@ -25,6 +25,7 @@ import argparse
 import glob
 import logging
 import sys
+from datetime import datetime
 from pathlib import Path
 
 # UTF-8 stdout obrigatório no Windows (emoji nas sheets).
@@ -40,7 +41,9 @@ if (sys.stdout.encoding or "").lower() != "utf-8":
 from openpyxl import load_workbook
 
 # Reusa CardData + generate_xlsx do scanner (single source of truth)
-from myp_arbitrage_scanner import CardData, generate_xlsx, read_status, write_status
+from myp_arbitrage_scanner import CardData, card_doubts, generate_xlsx, read_status, write_status
+from myp_summary import SEM_ORDEM
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, require_new_margin
 
 logging.basicConfig(
@@ -158,6 +161,7 @@ def load_chunk_cards(xlsx_path: Path) -> list[CardData]:
             return cards
         headers = list(rows[0])
         require_new_margin(headers)
+        finish_rule.require_rule(headers, rows=rows[1:])
         for r in rows[1:]:
             card = card_from_row(headers, r)
             if card:
@@ -168,6 +172,63 @@ def load_chunk_cards(xlsx_path: Path) -> list[CardData]:
         # explícito (no Windows isso trava unlink/reescrita do XLSX). Fecha
         # sempre — sem isso o enrich não consegue reescrever sobre o input.
         wb.close()
+
+
+def _lido_em(ofertas: dict) -> datetime | None:
+    """Hora da leitura pela coluna "Updated" (hora local, sem fuso); None se alguma não dá para saber."""
+    horas = []
+    for c in ofertas.values():
+        v = c.last_updated
+        if not isinstance(v, datetime):
+            try:
+                v = datetime.strptime(str(v).strip(), "%Y-%m-%d %H:%M")
+            except ValueError:
+                return None
+        horas.append(v)
+    return max(horas)
+
+
+def _confirmada_vale(*cartas: CardData) -> CardData:
+    """Mesma oferta e mesmo preço: a leitura com dúvida vence a limpa; entre iguais, a com mais
+    dúvidas, para o resultado não depender da ordem dos arquivos."""
+    ordem = ("REVIEW", "", "VERIFIED")
+    return min(cartas, key=lambda c: (-len(card_doubts(c)),
+                                      ordem.index(c.match_status) if c.match_status in ordem else 0, repr(c)))
+
+
+def _juntar(leituras: list[dict]) -> dict:
+    """Todas as leituras (preço do MYP → carta) da mesma oferta, uma por arquivo, decididas de uma vez."""
+    if len(leituras) == 1:
+        return leituras[0]
+    horas = [_lido_em(o) for o in leituras]
+    ordenado = None not in horas and len(set(horas)) == len(horas)
+    base = [leituras[horas.index(max(horas))]] if ordenado else leituras   # entre limpas vale a mais nova
+    duvidas = [(p, c) for o in leituras for p, c in o.items() if card_doubts(c)]   # a dúvida vence sempre
+
+    def par(p, c):   # os dois preços; em USD quando há, para o câmbio não virar diferença
+        ref = c.tcg_real_usd or c.tcg_player_price
+        return p, round(ref, 2) if isinstance(ref, (int, float)) else ref
+
+    discordam = not ordenado and len({frozenset(par(p, c) for p, c in o.items()) for o in leituras}) > 1
+    juntas, atuais = {}, {p for o in base for p in o}
+    for p in dict.fromkeys(p for o in base for p in o):
+        ruins = [c for q, c in duvidas if q == p]
+        card = juntas[p] = _confirmada_vale(*(ruins or [o[p] for o in base if p in o]))
+        outra = [c for q, c in duvidas if q not in atuais and c.myp_finish == card.myp_finish]
+        if not ruins and outra:
+            card.match_reason = "; ".join(filter(None, (
+                "outra leitura da mesma oferta ficou em dúvida: " + "; ".join(card_doubts(outra[0])),
+                card.match_reason)))
+            card.match_status = "REVIEW"
+    acabamentos = {c.myp_finish for c in juntas.values()}
+    for q, c in duvidas:   # dúvida de um acabamento que a leitura mais nova não trouxe: não some
+        if q not in juntas and c.myp_finish not in acabamentos:
+            juntas[q] = c
+    if discordam:
+        for c in juntas.values():
+            antigo = "" if c.match_reason.startswith(SEM_ORDEM) else c.match_reason
+            c.match_status, c.match_reason = "REVIEW", "; ".join(filter(None, (SEM_ORDEM, antigo)))
+    return juntas
 
 
 def main() -> int:
@@ -202,7 +263,7 @@ def main() -> int:
     for p in paths:
         log.info(f"  • {p}")
 
-    all_cards: list[CardData] = []
+    chunks: list[list[CardData]] = []
     worst = "incomplete"
     problems: list[str] = []   # chunk parcial/ilegível → aviso na entrega
     for p in paths:
@@ -220,23 +281,56 @@ def main() -> int:
         log.info(f"  {p.name}: {len(chunk_cards)} cards")
         if not chunk_cards:
             problems.append(f"{p.name}: sem nenhuma carta (ausente, ilegível ou vazio)")
-        all_cards.extend(chunk_cards)
+        chunks.append(chunk_cards)
 
     # Dedupe por product_url (defensivo — interleaved chunks NÃO deveriam
     # gerar duplicatas, mas se o operador rodar 2 chunks que se sobrepõem
-    # acidentalmente, evita inflar o relatório)
-    seen_urls: set[str] = set()
-    deduped: list[CardData] = []
-    duplicates = 0
-    for c in all_cards:
-        # mesma página pode render mais de um acabamento (versões distintas)
-        key = (f"{c.product_url or f'{c.name}|{c.edition}'}"
-               f"|{c.tcg_product_id or ''}|{c.tcg_finish}")
-        if key in seen_urls:
-            duplicates += 1
-            continue
-        seen_urls.add(key)
-        deduped.append(c)
+    # acidentalmente, evita inflar o relatório).
+    # Identidade da oferta: página, produto e acabamento anunciado. Status e preço
+    # não entram: dentro de um arquivo, preços diferentes são ofertas diferentes;
+    # entre arquivos é releitura (ver `_juntar`). O XLSX não guarda vendedor nem
+    # link da oferta: duas ofertas iguais em tudo e no preço saem como uma.
+    def page(c):
+        return c.product_url or f"{c.name}|{c.edition}"
+
+    leituras: dict[tuple, list] = {}
+    for chunk_cards in chunks:
+        rows: dict[tuple, dict] = {}
+        for c in chunk_cards:
+            key = (page(c), c.tcg_product_id, c.myp_finish or c.tcg_finish)
+            found = rows.setdefault(key, {})
+            price = c.myp_lowest_en_nm
+            found[price] = _confirmada_vale(found[price], c) if price in found else c
+        for key, found in rows.items():
+            leituras.setdefault(key, []).append(found)
+    # antes de juntar, que rebaixa as cartas no lugar
+    confirmed = {page(c) for vistas in leituras.values() for o in vistas for c in o.values()
+                 if c.match_status == "VERIFIED"}
+    best = {key: _juntar(vistas) for key, vistas in leituras.items()}
+
+    # mesma página lida em dois arquivos com acabamentos diferentes: não há como saber qual vale
+    vistos: dict = {}
+    for chunk_cards in chunks:
+        no_arquivo: dict = {}
+        for c in chunk_cards:
+            no_arquivo.setdefault(page(c), set()).add((c.tcg_product_id, c.myp_finish or c.tcg_finish))
+        for pagina, acabamentos in no_arquivo.items():
+            vistos.setdefault(pagina, set()).add(frozenset(acabamentos))
+    for found in best.values():
+        for c in found.values():
+            if len(vistos[page(c)]) > 1:
+                c.match_status, c.match_reason = "REVIEW", "; ".join(filter(None, (
+                    "leituras da mesma página com acabamentos diferentes", c.match_reason)))
+    for found in best.values():
+        # sem status (com ou sem identidade TCG) na página que tem a confirmada:
+        # não pode sair como negócio limpo
+        for c in found.values():
+            if not c.match_status and page(c) in confirmed:
+                c.match_status = "REVIEW"
+                c.match_reason = ("versão não confirmada: outra oferta da mesma "
+                                  "carta tem a versão confirmada")
+    deduped = [c for found in best.values() for c in found.values()]
+    duplicates = sum(map(len, chunks)) - len(deduped)
 
     if duplicates:
         log.warning(f"  {duplicates} duplicates removidas (mesma product_url ou name+edition)")

@@ -20,7 +20,7 @@ e v5.8.5 #A (oversized collector#) continuam sendo as defesas primárias.
 Pipeline
 --------
 1. Carrega XLSX existente (output do scanner).
-2. Pra cada card em '🔥 Deals' + '🚨 Validate Manually':
+2. Pra cada card em '🔥 Deals' + 'A conferir':
    a. Fetch HTML page (cloudscraper) pra extrair `product_code`
       (`pokemon_<ed>_<num>/<set>`) — scanner faz isso via regex no page_text.
    b. Base64-encode o code e chama `GET /api/v1/pokemon/precos/{enc}`.
@@ -148,10 +148,10 @@ def fetch_html_and_extract_code(scraper, product_url: str) -> Optional[str]:
 
 
 def load_target_rows(xlsx_path: Path) -> list[dict]:
-    """Coleta rows únicas (por URL) de Deals + Validate Manually."""
+    """Coleta rows únicas (por URL) de Deals + A conferir."""
     wb = load_workbook(xlsx_path, data_only=True, read_only=True)
     targets: dict[str, dict] = {}
-    for sheet_name in ("🔥 Deals", "🚨 Validate Manually"):
+    for sheet_name in ("🔥 Deals", "A conferir"):
         if sheet_name not in wb.sheetnames:
             log.warning(f"Sheet '{sheet_name}' não existe — skip")
             continue
@@ -258,7 +258,7 @@ def main() -> int:
     fx_rate = fetch_fx_usd_brl(scraper)
 
     targets = load_target_rows(xlsx_path)
-    log.info(f"Cards alvo (Deals + Validate Manually, dedup URL): {len(targets)}")
+    log.info(f"Cards alvo (Deals + A conferir, dedup URL): {len(targets)}")
     if not targets:
         log.warning("Sem cards pra processar.")
         return 0

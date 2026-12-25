@@ -16,7 +16,7 @@ Uso:
 Requisitos:
     pip install cloudscraper beautifulsoup4 openpyxl lxml
 
-Autor: Matheus Chillemi / Claude
+Autor: operador / Claude
 Data: 2026-04-15 (v5) | 2026-05-12 (v5.1 → v5.3) | 2026-05-14 (v5.4 → v5.6) | 2026-05-16 (v5.8) | 2026-05-19 (v5.8.4 → v5.8.6) | 2026-05-29 (v5.8.7 → v5.8.9) | 2026-06-01 (v5.8.10) | 2026-06-03 (v5.9) | 2026-06-06 (v5.10) | 2026-06-07 (v5.10.1 → v5.11) | 2026-06-09 (v5.11.1) | 2026-06-10 (v5.11.2 → v5.11.3) | 2026-06-16 (v5.11.4 → v5.11.6) | 2026-06-13 (v5.11.7, doc-only) | 2026-06-17 (v5.11.8 — loop: timing + bench) | 2026-06-17 (v5.12 — batch pokemontcg.io por set) | 2026-06-17 (v5.13 — Iteração #2: atribuição de cobertura do fallback) | 2026-06-20 (v5.14 — coluna "TCG Source" explícita + enrich off-runner p/ preço real) | 2026-06-20 (v5.14.1 — cobertura de preço real no summary medida sobre o universo de cartas EN) | 2026-06-21 (v5.14.3 — deal com preço FALLBACK sai do balde "limpos" → balde dedicado; fix BLOCKER de honestidade) | 2026-06-21 (v5.14.4 — tcg_suspect boundary inclusivo `>=` (pega exatamente-10x); regressão de precisão minerada do eval asi-evolve) | 2026-06-26 (v5.18 — cobertura ME: `Chaos Rising`→me4→CRI e `Perfect Order`→me3→POR; destrava preço real tcgcsv pros sets ME04/ME03 que caíam em fallback indevido) | 2026-09-24 (v5.20 — match tcgcsv por PRODUTO + ACABAMENTO: nº+denominador+nome normalizado, rótulo de acabamento MYP → subtype TCG, sem match único → REVIEW com ref conservadora; pendencias#10)
 Versão: v5.20
 
@@ -61,6 +61,7 @@ Changelog v5.3 (2026-05-12 — após caso Psyduck/bartsimpson):
 # NameError em qualquer setup que tenha cloudscraper (todos os production runs).
 import os
 import requests
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, margem_passa, margem_venda, roi
 try:
     import cloudscraper
@@ -108,7 +109,7 @@ MIN_EDITIONS_EXPECTED = 200      # v5.4 C2: catalog scrape sanity floor (~326 es
 # Guardas contra oferta falsa (valem para Pokémon, DBZ e One Piece):
 JUNK_RATIO = 0.5            # oferta MYP < 50% da ref = possível lixo → validar
 VOLATILE_REF_RATIO = 2.0    # ref vs menor anúncio TCG divergindo >2× → validar
-CHECKPOINT_VERSION = 4  # v4: sinais de preço (menor anúncio TCG); v3: margem sobre a VENDA
+CHECKPOINT_VERSION = 7  # 7: palavra que sobra = a conferir
 # Checkpoint serve pra retomar a coleta EM ANDAMENTO, nunca a de outro dia: as
 # linhas restauradas saem com o preço (oferta, TCG e câmbio) de quando foram
 # lidas. Um grupo leva ~2h30; acima deste limite, `--resume` recomeça do zero.
@@ -146,6 +147,9 @@ def threshold_label(threshold: float) -> str:
     """0.30 → "30%", 0.325 → "32.5%". O summary relê este texto como corte: sem a
     casa decimal, 32,5% virava 32% e deixava passar carta abaixo do pedido."""
     return f"{round(threshold * 100, 4):g}%"
+
+
+UNREAD_NOTE = "oferta em inglês sem preço legível: pode ser mais barata, confira"
 
 
 def marketplace_hides_en(tables: list, lowest_en: Optional[float],
@@ -569,44 +573,8 @@ def normalize_card_name(name) -> str:
     return _ascii_fold(s)
 
 
-# Vocabulário da célula `td.estoque-lista-nomeenfoil` (acabamento declarado
-# pelo vendedor MYP) → subtypes do TCGplayer (`subTypeName` do tcgcsv: Normal,
-# Holofoil, Reverse Holofoil; WotC: 1st Edition/Unlimited [Holofoil]):
-#   ""/Normal    → impressão PADRÃO = subtype não-Reverse (comum: Normal; rara
-#                  SV: Holofoil; WotC: 1st Ed./Unlimited). Produto de acabamento
-#                  ÚNICO (holo-only; padrão Poké Ball só Reverse) casa esse único.
-#   Foil         → Holofoil OU Reverse Holofoil (ambíguo → menor preço)
-#   Reverse      → Reverse Holofoil
-#   Holo/Full-Art→ Holofoil não-Reverse (full art é sempre holo)
-#   Altered Art  → REVIEW sempre: no MYP (marketplace multi-jogo) é cópia
-#                  ALTERADA à mão por artista — não existe como produto TCGplayer.
-#   outro rótulo → REVIEW (desconhecido; nunca adivinhar)
-#   sem a célula → sem restrição (drift de layout): menor entre acabamentos,
-#                  exatamente como no legado.
-_MYP_FINISH_STANDARD = {"", "normal", "regular", "comum", "padrao", "non foil",
-                        "nonfoil", "nao foil", "sem foil"}
-
-
-def classify_myp_finish(label):
-    """Rótulo de acabamento MYP → (tipo, predicado sobre `subTypeName` | None).
-
-    tipo ∈ {"padrao", "foil", "especial", "desconhecido", "ausente"}; predicado
-    None = sem restrição ("ausente") ou não-mapeável ("especial"/"desconhecido")."""
-    if label is None:
-        return "ausente", None
-    t = _ascii_fold(label)
-    if t in _MYP_FINISH_STANDARD:
-        return "padrao", lambda sub: "reverse" not in sub.lower()
-    if "altered" in t or "alterad" in t:
-        return "especial", None
-    if "revers" in t:
-        return "foil", lambda sub: "reverse" in sub.lower()
-    if "full art" in t or "holo" in t:
-        return "foil", lambda sub: "holofoil" in sub.lower() and "reverse" not in sub.lower()
-    if "foil" in t:
-        return "foil", lambda sub: "holofoil" in sub.lower()
-    return "desconhecido", None
-
+# O rótulo de acabamento do vendedor (`td.estoque-lista-nomeenfoil`) e a decisão limpa/a conferir moram
+# em `finish_rule`, a mesma função para Pokémon, Dragon Ball e One Piece.
 
 MID_REF_NOTE = ("TCGplayer sem preço de mercado (vendas) p/ esta versão: ref = mid, "
                 "a mediana dos ANÚNCIOS — pode estar inflada")
@@ -1042,6 +1010,7 @@ class CardData:
     margin_brl: Optional[float] = None
     en_nm_sellers: int = 0                      # qtd vendedores EN NM
     en_truncation_risk: bool = False            # 2026-05-12: alguma seller table está no cap (15/20) sem EN visível → EN possivelmente escondido
+    en_unread: bool = False   # havia oferta EN-NM sem preço legível na página
     # v5.8.3 (2026-05-18): único seller EN visível → risco de mislabeling de idioma
     # (caso Flareon VMAX 018/203 Prize Pack: 1 seller gvrgyn lista como EN mas
     # carta não tem print EN nessa edição). Sinaliza pra Validate Manually.
@@ -1098,6 +1067,18 @@ def price_signals(price_brl: float, ref_brl: float, ref_usd: float,
 # ══════════════════════════════════════════════════════════════════════
 # SCRAPER
 # ══════════════════════════════════════════════════════════════════════
+def card_doubts(card) -> list:
+    """Motivos que tiram a oferta do cálculo (a regra mora em `myp_summary.doubt_reasons`)."""
+    from myp_summary import doubt_reasons   # tardio: myp_summary importa este módulo
+    return doubt_reasons({
+        "Card Name": card.name, "Rarity": card.rarity, "TCG Source": card.tcg_source,
+        "TCG US$": card.tcg_real_usd, "TCG Player (R$)": card.tcg_player_price, "TCG Low US$": card.tcg_low_usd,
+        "⚠️ EN Trunc": card.en_truncation_risk, "⚠️ TCG Suspect": card.tcg_suspect,
+        "⚠️ Single Seller": card.single_en_seller_risk, "⚠️ Possível Lixo": card.flag_lixo,
+        "⚠️ COLLECTOR#": card.oversized_collector_risk, "⚠️ Ref Volátil": card.flag_ref_volatil, "Match Status": card.match_status,
+        "Match Reason": card.match_reason})
+
+
 class MYPScraper:
     def __init__(
         self,
@@ -1580,7 +1561,8 @@ class MYPScraper:
         the max visible price (any language) for the truncation heuristic, and
         skips Jumbo rows. Returns a dict:
             {"rows", "en", "max_price", "en_prices": [...],
-             "en_offers": [(preço, rótulo de acabamento | None), ...], "jumbo"}
+             "en_offers": [(preço, rótulo de acabamento | None), ...], "jumbo",
+             "en_unread": ofertas EN-NM sem preço legível}
         v5.20: `en_offers` guarda o acabamento declarado de cada oferta EN-NM
         (célula `td.estoque-lista-nomeenfoil`; None = célula ausente) — o match
         tcgcsv escolhe o subtype TCGplayer por ele.
@@ -1593,11 +1575,13 @@ class MYPScraper:
         table_en_prices: list[float] = []
         table_en_offers: list[tuple] = []   # v5.20: (preço, acabamento)
         jumbo_count = 0
+        unread = 0
         for row in table.find_all("tr"):
             row_text = row.get_text()
-            if "R$" not in row_text:
-                continue
-            rows_in_table += 1
+            if "R$" in row_text:
+                rows_in_table += 1
+            elif row.select_one("td.estoque-lista-qualidadenome") is None:
+                continue   # sem preço e sem célula de qualidade: não é oferta
 
             # Extrai preço (qualquer idioma) pra rastrear max visível.
             # 2026-05-12 v5.3: row pode ter strikethrough promo
@@ -1703,6 +1687,8 @@ class MYPScraper:
                 table_en_offers.append(
                     (row_price, foil_txt if foil_el is not None else None))
                 en_in_table += 1
+            else:
+                unread += 1
 
         return {
             "rows": rows_in_table,
@@ -1711,6 +1697,7 @@ class MYPScraper:
             "en_prices": table_en_prices,
             "en_offers": table_en_offers,
             "jumbo": jumbo_count,
+            "en_unread": unread,
         }
 
     # ── Step 3 helper: detect marketplace pagination on a product page ───
@@ -2075,6 +2062,7 @@ class MYPScraper:
                 "number": num_raw,
                 "den": int(den_raw) if den_raw.isdigit() else None,
                 "prices": prices_by_sub,
+                "subs": set(by_pid.get(pid) or {}),   # sem preço no dia também é acabamento possível
                 "mid_subs": mid_subs,
                 "lows": {sub: positive_float(pobj.get("low"))
                          for sub, pobj in (by_pid.get(pid) or {}).items()},
@@ -2153,17 +2141,7 @@ class MYPScraper:
                         f"{len(cands)} produtos TCG com o nº {myp_num}: "
                         + ("nome ambíguo" if exact else "nenhum com o nome exato"))
 
-        # ── 2. acabamento (rótulos da oferta EN-NM mais barata) ──
         labels = list(finish_labels or [])
-        kinds, preds = set(), []
-        for lab in labels:
-            kind, pred = classify_myp_finish(lab)
-            kinds.add(kind)
-            if pred is not None:
-                preds.append(pred)
-        shown = "/".join(finish_label_display(l) for l in labels) or "(sem oferta)"
-        if kinds & {"especial", "desconhecido"}:
-            review.append(f"acabamento MYP '{shown}' não verificável")
 
         def _quote(status, cand, sub, usd, reason):
             if cand and sub in cand.get("mid_subs", ()):
@@ -2179,27 +2157,21 @@ class MYPScraper:
             if not priced:
                 return _quote("REVIEW", ident, "", None,
                               f"{how}; produto TCG sem preço")
-            if not review:
-                if not labels or "ausente" in kinds or not preds:
-                    mapped = dict(priced)           # sem restrição (legado)
-                else:
-                    mapped = {s: p for s, p in priced.items()
-                              if any(pr(s) for pr in preds)}
-                    if not mapped and kinds == {"padrao"} and len(priced) == 1:
-                        mapped = dict(priced)       # produto de acabamento único
-                if mapped:
-                    sub = min(mapped, key=mapped.get)
-                    reason = how
-                    if len(mapped) > 1:
-                        reason += (f"; acabamento MYP '{shown}' casa "
-                                   f"{'/'.join(sorted(mapped))} → menor preço")
-                    return _quote("VERIFIED", ident, sub, mapped[sub], reason)
-                review.append(f"acabamento MYP '{shown}' não existe neste produto "
-                              f"TCG ({'/'.join(sorted(priced))})")
-            # identidade OK, acabamento não verificável → menor preço do produto
-            sub = min(priced, key=priced.get)
-            return _quote("REVIEW", ident, sub, priced[sub],
-                          "; ".join([how] + review) + " → ref = menor preço do produto")
+            # ── 2. acabamento e versão (rótulos da oferta EN-NM mais barata): finish_rule ──
+            siblings = [(c["name"], min(c["prices"].values()) if c["prices"] else None)
+                        for c in cands if c is not ident]
+            sub, doubts = finish_rule.check(
+                labels, " ".join(filter(None, [card_name, *(alt_names or [])])), ident["name"],
+                set(priced) | set(ident.get("subs", ())), priced, siblings,
+                offer=finish_rule.offer_words(card_name, next((n for n in alt_names or [] if n), "")), neutral=f"{edition_name} {myp_num}",
+                unique=bool(den_ok) and len(cands) == 1)
+            if review or doubts:
+                reason = "; ".join([*doubts, *review, how]) + " → ref = menor preço compatível"
+                quote = _quote("REVIEW", ident, sub, priced[sub], reason)
+            else:
+                quote = _quote("VERIFIED", ident, sub, priced[sub], how)
+            quote["duvida_de_versao"] = quote["status"] != "VERIFIED"   # identidade certa: a linha não some
+            return quote
 
         # identidade não resolvida → menor preço entre os candidatos plausíveis
         best = None
@@ -2340,6 +2312,7 @@ class MYPScraper:
         en_offers = []   # v5.20: (preço, acabamento MYP) de cada oferta EN-NM
         en_sellers = 0
         jumbo_rows_seen = 0  # v5.8.3: rows com foil="Jumbo" (caso M-Rayquaza-EX XY 7)
+        unread = 0   # ofertas EN-NM sem preço legível
 
         seller_tables = soup.select("table.table-striped.table-bordered")
         if not seller_tables:
@@ -2360,6 +2333,7 @@ class MYPScraper:
             en_offers.extend(st["en_offers"])
             en_sellers += st["en"]
             jumbo_rows_seen += st["jumbo"]
+            unread += st["en_unread"]
 
         # Heurística de truncamento refinada (v5.3+): só dispara quando há
         # evidência de que listings escondidos PODEM ser mais baratos que o EN
@@ -2397,6 +2371,13 @@ class MYPScraper:
         # então só paginamos sob o gate (não em todo produto). Single-session
         # sequencial respeitando self.delay — NÃO paralelizar (CloudFlare 403).
         truncation_risk = False
+        # Páginas 2+ não lidas: maior preço da página 1 da marketplace. Outro
+        # acabamento mais caro que isso pode ter oferta menor lá adiante.
+        unread_from = None
+        if max_seller_page >= 2:
+            unread_from = max((st["max_price"] for t, st in zip(seller_tables, per_table_stats)
+                               if t.find_parent(id="lista-anuncio-demais-vendedores")),
+                              default=0.0)
         too_expensive = False   # parou porque nenhum EN adiante daria deal
         # v5.10.1 (2026-06-07): cost gate. Um card só vira deal se MYP-EN ≥
         # min_price E margem ≥ threshold ⟹ TCG ≥ min_price/(1−threshold) >
@@ -2419,6 +2400,7 @@ class MYPScraper:
         if page1_truncation_gate and max_seller_page >= 2 and not can_be_deal:
             self._stats["pagination_skipped_low_tcg"] += 1
         elif page1_truncation_gate and max_seller_page >= 2:
+            unread_from = None   # falha ou limite daqui em diante: truncation_risk
             pages_to_fetch = min(max_seller_page, MAX_SELLER_PAGES)
             log.info(
                 f"  📄 Truncation gate: paginando marketplace de {card.name or url} "
@@ -2440,24 +2422,24 @@ class MYPScraper:
                 # páginas, então parseamos APENAS o container marketplace pra não
                 # recontar lojistas (que apareceriam de novo no reload completo).
                 mkt = page_soup.select_one("#lista-anuncio-demais-vendedores")
-                if mkt is None:
-                    # Sem container marketplace nesta página. Se a página 1
-                    # prometia MAIS páginas (pg < pages_to_fetch), isto é um fim
-                    # INESPERADO (glitch transitório / drift de layout), não
-                    # natural → marca risco residual em vez de assumir cobertura
-                    # completa silenciosamente (v5.19.1: antes esse `break`
-                    # também pulava o residual-risk do for/else abaixo).
+                pst = self._parse_seller_table(mkt) if mkt is not None else None
+                unread += pst["en_unread"] if pst else 0
+                if pst is None or not pst["max_price"]:
+                    # A página 1 anunciou esta página, mas ela veio sem o bloco
+                    # de vendedores ou sem nenhum preço legível: não foi lida.
+                    # Vale também para a ÚLTIMA página → risco residual sempre.
+                    # O contador segue só para o fim ANTES da última.
+                    truncation_risk = True
                     if pg < pages_to_fetch:
-                        truncation_risk = True
                         self._stats["seller_page_empty_early"] += 1
-                        log.warning(
-                            f"  ⚠️ {card.name or url}: página {pg} de "
-                            f"{pages_to_fetch} sem container marketplace "
-                            f"(página 1 indicava {max_seller_page}) — fim "
-                            f"inesperado, EN-NM pode seguir truncado."
-                        )
-                    break
-                pst = self._parse_seller_table(mkt)
+                    log.warning(
+                        f"  ⚠️ {card.name or url}: página {pg} de "
+                        f"{pages_to_fetch} sem oferta legível (página 1 "
+                        f"indicava {max_seller_page}) — EN-NM pode seguir truncado."
+                    )
+                    if pst is None:
+                        break
+                    continue   # bloco sem preço: as páginas seguintes ainda valem
                 en_prices.extend(pst["en_prices"])
                 en_offers.extend(pst["en_offers"])
                 en_sellers += pst["en"]
@@ -2480,6 +2462,10 @@ class MYPScraper:
                     f"não lidas, EN-NM pode seguir truncado."
                 )
 
+        if unread:
+            truncation_risk = True
+            self._warn_coverage(f"{UNREAD_NOTE}: {card.name or url} ({url})")
+
         # v5.8.3: log se rows Jumbo foram filtradas
         if jumbo_rows_seen > 0:
             self._stats["jumbo_rows_filtered"] += jumbo_rows_seen
@@ -2500,12 +2486,15 @@ class MYPScraper:
         lowest_en = min(en_prices)
         card.language = "EN"
         card.condition = "NM"
+        # antes do piso: as linhas de outro acabamento herdam este aviso
+        card.en_truncation_risk = truncation_risk
+        card.en_unread = bool(unread)
         if lowest_en < self.min_price:
             self._stats["skipped_low_price"] += 1
             # a oferta mais barata está abaixo do piso, mas a carta pode ter
             # outro acabamento (ex. Reverse Holo) acima dele e valendo mais.
             self._finish_deals = self._finish_deals_for(
-                card, en_offers, edition_name, name_en, page_text)
+                card, en_offers, edition_name, name_en, page_text, unread_from)
             return None
 
         card.myp_lowest_en_nm = min(en_prices)
@@ -2520,7 +2509,6 @@ class MYPScraper:
         finish_labels = sorted(_labels, key=lambda x: (x is None, x or ""))
         card.myp_finish = "/".join(finish_label_display(l) for l in finish_labels)
         card.en_nm_sellers = en_sellers
-        card.en_truncation_risk = truncation_risk
         # v5.8.3 (2026-05-18): 1 seller EN só = risco de mislabeling
         # (caso Flareon VMAX 018/203 Prize Pack: seller único listava como EN
         # carta sem print EN). Flag pra Validate Manually em vez de skip,
@@ -2612,6 +2600,13 @@ class MYPScraper:
                 self._stats["tcg_from_myp_fallback"] += 1
                 self._attribute_fallback(card.name, edition_name)
 
+        # versão que a linha principal mostra, guardada antes do aviso de preço
+        shown = ((card.tcg_product_id, card.tcg_finish)
+                 if card.match_status == "VERIFIED" else None)
+        if card.en_unread:   # depois da cotação, que grava o status
+            card.match_status = "REVIEW"
+            card.match_reason = "; ".join(filter(None, (card.match_reason, UNREAD_NOTE)))
+
         # v5.11.3 (A2): skip final — descarta só se NÃO há preço TCG nenhum
         # (nem `.estat-tcg` declarado nem real do pokemontcg.io). Antes o skip
         # era prematuro (antes do real), descartando cards que a fonte cobre.
@@ -2687,7 +2682,7 @@ class MYPScraper:
             )
 
         self._finish_deals = self._finish_deals_for(
-            card, en_offers, edition_name, name_en, page_text)
+            card, en_offers, edition_name, name_en, page_text, unread_from, shown)
         return card
 
     @staticmethod
@@ -2712,57 +2707,63 @@ class MYPScraper:
         return self._real_tcg_brl(card_name, edition_name) or 0.0
 
     def _finish_deals_for(self, card: CardData, en_offers: list, edition_name: str,
-                          name_en: str, page_text: str) -> list:
+                          name_en: str, page_text: str,
+                          unread_from: Optional[float] = None,
+                          shown: Optional[tuple] = None) -> list:
         """Deals em OUTRO acabamento da mesma página.
 
         A página mistura as versões (Normal, Reverse Holo…) e a linha principal
         só olha a oferta EN-NM mais barata. Um Reverse a R$90 que vale R$200
         ficava invisível atrás da Normal de R$60 (ou de R$15, abaixo do piso).
-        Só entra o que é inequívoco: rótulo casa UM produto+acabamento do tcgcsv
-        (VERIFIED), diferente dos já vistos em ofertas mais baratas, no piso e
-        no corte de margem."""
+        Entra o rótulo que casa UM produto+acabamento do tcgcsv (VERIFIED) e, na
+        lista "A conferir", o que casa mais de um ou a versão cara; diferente dos
+        já vistos em ofertas mais baratas, no piso e no corte de margem. `unread_from`: há páginas não lidas, com ofertas a
+        partir desse preço (None = tudo lido)."""
         by_label: dict = {}
         for price, label in en_offers:
             by_label.setdefault(label, []).append(price)
         if not self.fx_usd_brl or len(by_label) < 2:
             return []
-        out, seen = [], set()
-        if card.match_status == "VERIFIED":   # versão que a linha principal já mostra
-            seen.add((card.tcg_product_id, card.tcg_finish))
+        out, seen = [], {shown} if shown else set()
         for label, prices in sorted(by_label.items(), key=lambda kv: min(kv[1])):
             q = self._tcgcsv_quote(card.name, edition_name, [label], alt_names=[name_en])
             if q is None:
                 return []
-            if q["status"] != "VERIFIED":
-                continue
-            version = (q["product_id"], q["finish"])
+            if q["usd"] is None:
+                continue   # sem preço nenhum não há linha a montar
+            version = (q["product_id"], q["finish"] if q["status"] == "VERIFIED" else label)
             is_new = version not in seen
             seen.add(version)
             price = min(prices)
+            if (q["status"] != "VERIFIED" and card.match_status != "VERIFIED" and price == card.myp_lowest_en_nm
+                    and finish_label_display(label) in card.myp_finish.split("/")):
+                continue   # é a própria oferta da linha principal
             if not is_new or price < self.min_price:
                 continue
             ref = q["usd"] * self.fx_usd_brl
-            margin = margem_venda(ref, price)
-            if not margem_passa(margin, self.margin_threshold):
-                continue
+            margin = margem_venda(ref, price)   # abaixo do corte fica com a régua; dúvida vai a conferir
             rarity = card.rarity or self._detect_rarity(page_text)
             num = _COLLECTOR_NUM_RE.search(card.name or "")
             out.append(replace(
                 card, rarity=rarity, myp_lowest_en_nm=price, tcg_player_price=ref,
                 tcg_real_usd=q["usd"], tcg_source="tcgcsv", tcg_suspect=False,
                 margin_pct=margin, roi_pct=roi(ref, price), margin_brl=ref - price,
-                en_nm_sellers=len(prices), en_truncation_risk=False,
+                en_nm_sellers=len(prices),
+                en_truncation_risk=card.en_truncation_risk or (
+                    unread_from is not None and unread_from < price),
                 single_en_seller_risk=len(prices) < self.min_en_sellers,
                 oversized_collector_risk=bool(
                     num and int(num.group(1)) > int(num.group(2)) and rarity == "Comum"),
                 myp_finish=finish_label_display(label), tcg_finish=q["finish"],
                 tcg_product_id=q["product_id"], tcg_product_name=q["product_name"],
-                match_status="VERIFIED",
-                match_reason=f"{q['reason']}; {OTHER_FINISH_NOTE}",
+                match_status="REVIEW" if card.en_unread else q["status"],
+                match_reason="; ".join(filter(None, (q['reason'], OTHER_FINISH_NOTE,
+                                                     UNREAD_NOTE if card.en_unread else ""))),
                 **price_signals(price, ref, q["usd"], q["low"])))
             self._stats["price_junk_flags"] += out[-1].flag_lixo
             self._stats["ref_volatile_flags"] += out[-1].flag_ref_volatil
-            self._stats["finish_variant_deals"] += 1
+            self._stats["en_truncation_risks"] += out[-1].en_truncation_risk
+            self._stats["finish_variant_deals"] += margem_passa(margin, self.margin_threshold)
         return out
 
     # ── Main scan ────────────────────────────────────────────────────
@@ -3009,6 +3010,8 @@ class MYPScraper:
                 for extra in extras:
                     extra.edition_url = ed["url"]
                     self.cards.append(extra)
+                    if card_doubts(extra) or not margem_passa(extra.margin_pct, self.margin_threshold):
+                        continue
                     log.info(f"  🔥 DEAL (outro acabamento: {extra.tcg_finish}): "
                              f"{extra.name} | EN NM: R${extra.myp_lowest_en_nm:,.2f} | "
                              f"TCG: R${extra.tcg_player_price:,.2f}")
@@ -3023,7 +3026,7 @@ class MYPScraper:
                 if checkpoint_path and (j == 0 or (j + 1) % 10 == 0):
                     self._save_checkpoint(checkpoint_path, done_editions)
 
-                if margem_passa(card.margin_pct, self.margin_threshold):
+                if margem_passa(card.margin_pct, self.margin_threshold) and not card_doubts(card):
                     log.info(
                         f"  🔥 DEAL: {card.name} | "
                         f"EN NM lowest: R${card.myp_lowest_en_nm:,.2f} | "
@@ -3047,7 +3050,8 @@ class MYPScraper:
                 self._save_checkpoint(checkpoint_path, done_editions)
 
         # Summary
-        deals = [c for c in self.cards if margem_passa(c.margin_pct, self.margin_threshold)]
+        deals = [c for c in self.cards
+                 if margem_passa(c.margin_pct, self.margin_threshold) and not card_doubts(c)]
         log.info("\n" + "═" * 60)
         log.info(f"  Pages fetched: {self._stats['pages_fetched']}")
         log.info(f"  Products scanned: {self._stats['products_scanned']}")
@@ -3178,9 +3182,12 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
         COL_ROI,   # informativo; no fim p/ não deslocar as colunas por posição
         # Sinais contra oferta falsa (mesmos nomes de coluna do DBZ/OP).
         "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
+        "A conferir",   # motivo que tira a linha do cálculo; vazio = entra
+        "Régua",        # certa, mas abaixo do corte de compra: fica fora de Deals e Top 50
+        finish_rule.RULE_COLUMN,
     ]
     widths = [38, 32, 16, 16, 16, 12, 14, 17, 11, 13, 10, 11, 14, 14, 14, 55, 16, 55,
-              14, 16, 14, 40, 13, 70, 14, 12, 14, 14]
+              14, 16, 14, 40, 13, 70, 14, 12, 14, 14, 70, 34, 10]
     PRICE_COLS = {4, 5, 8, 10}      # MYP EN NM, TCG Player, Last Sale, Diff
     MYP_PRICE_COL = 4               # v5.8.8: hyperlink → página produto MYP
     TCG_PRICE_COL = 5               # v5.8.8: hyperlink → busca TCGplayer por nome
@@ -3240,21 +3247,29 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
         # suspeita). v5.15: ambas as rotas reais saem rotuladas `real (<fonte>)`.
         _REAL_SOURCES = {"pokemontcg.io": "real (pokemontcg.io)", "tcgcsv": "real (tcgcsv)"}
         tcg_source_label = _REAL_SOURCES.get(card.tcg_source, "fallback (.estat-tcg)")
+        motivos = duvidas[id(card)]
+        margem, roi_linha = (None, None) if motivos else (card.margin_pct, card.roi_pct)
+        if motivos:
+            diff = None
         vals = [
             card.name, card.edition, card.rarity,
             card.myp_lowest_en_nm, card.tcg_player_price, card.tcg_real_usd,
             tcg_source_label,
             card.myp_last_sale_brl,
-            card.margin_pct, diff, card.en_nm_sellers,
+            margem, diff, card.en_nm_sellers,
             trunc_flag, suspect_flag, single_flag, collector_flag,
             card.product_url, card.last_updated,
             tcg_link or "",  # v5.11.2: "TCG URL" texto plano (mesmo link do hyperlink)
             card.myp_finish, card.tcg_finish, card.tcg_product_id,
             card.tcg_product_name, card.match_status, card.match_reason,
-            card.roi_pct,
+            roi_linha,
             card.tcg_low_usd,
             "⚠️ LIXO?" if card.flag_lixo else "",
             "⚠️ VOLÁTIL" if card.flag_ref_volatil else "",
+            "; ".join(motivos),
+            "" if motivos or margem is None or margem_passa(margem, threshold)
+            else f"margem abaixo do corte de {threshold_label(threshold)}",
+            finish_rule.RULE,
         ]
         USD_COL = 6  # v5.11.1: "TCG US$" — formato USD, não BRL
         for col, v in enumerate(vals, 1):
@@ -3311,36 +3326,19 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
                 c.fill = green_fill if card.match_status == "VERIFIED" else yellow_fill
                 c.alignment = Alignment(horizontal="center")
 
+    # Na dúvida, a oferta sai do cálculo (dono, 24/12/2026): só as certas entram em
+    # Deals, Top 50, Top 10 e totais; as outras ficam na aba "A conferir", sem margem.
+    duvidas = {id(c): card_doubts(c) for c in cards}
+    certas = sorted([c for c in cards if not duvidas[id(c)]],
+                    key=lambda x: x.margin_pct or -999, reverse=True)
+    a_conferir = [c for c in cards if duvidas[id(c)]]          # ordem da coleta
+
     # ── Sheet 1: Deals ──
-    # v5.8 (2026-05-16): exclui cards com tcg_suspect (TCG declarado >10x última
-    # venda real). Jirachi PR-SM_SM161 era #1 a 1400% com TCG=R$1499 fictício;
-    # ratio 75x da última venda. Suspects ainda aparecem em `All EN Cards` e na
-    # sheet dedicada `🚨 TCG Suspect` pra inspeção.
     ws1 = wb.active
     ws1.title = "🔥 Deals"
     write_headers(ws1)
 
-    # v5.8.3 (2026-05-18): excluía single_en_seller_risk de Deals.
-    # v5.8.4 (2026-05-19): refinamento — single-seller SOZINHO mantém em
-    # Deals (com coluna visual `⚠️ 1 SELLER`). Só vira Validate-Manually se
-    # acompanhado de tcg_suspect OU en_truncation_risk.
-    # v5.8.5 (2026-05-19): oversized_collector_risk segue mesma lógica:
-    # sozinho mantém em Deals (coluna `⚠️ COLLECTOR#`), combinado com
-    # single_en_seller_risk escala pra Validate Manually (ambos sinais
-    # complementares — variant + idioma duvidoso = JP-mislabeled-as-EN).
-    def _combined_single_seller_risk(c) -> bool:
-        return c.single_en_seller_risk and (
-            c.tcg_suspect
-            or c.en_truncation_risk
-            or c.oversized_collector_risk
-        )
-    deals = sorted(
-        [c for c in cards
-         if margem_passa(c.margin_pct, threshold)
-         and not c.tcg_suspect
-         and not _combined_single_seller_risk(c)],
-        key=lambda x: x.margin_pct or 0, reverse=True,
-    )
+    deals = [c for c in certas if margem_passa(c.margin_pct, threshold)]
     for i, card in enumerate(deals, 2):
         write_card_row(ws1, i, card)
         if margem_passa(card.margin_pct, 0.50):
@@ -3352,60 +3350,25 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     # ── Sheet 2: All EN Cards ──
     ws2 = wb.create_sheet("All EN Cards")
     write_headers(ws2)
-    all_sorted = sorted(cards, key=lambda x: x.margin_pct or -999, reverse=True)
+    all_sorted = certas + a_conferir
     for i, card in enumerate(all_sorted, 2):
         write_card_row(ws2, i, card)
 
-    # ── Sheet 3: Top 50 by Margin (visual review pool) ──
-    # Operador inspeciona visualmente pra decidir se é chase (pokémon
-    # icônico, arte bonita, etc.) — não filtra por threshold.
-    # v5.4 M3: filtra None-margin antes de slice (evita padding visual em
-    # runs com <50 cards válidos).
+    # ── Sheet 3: Top 50 by Margin — só o que passa na régua de compra.
     ws_top = wb.create_sheet("🏆 Top 50 Margin")
     write_headers(ws_top)
-    top50 = [c for c in all_sorted if c.margin_pct is not None][:50]
+    top50 = deals[:50]
     for i, card in enumerate(top50, 2):
         write_card_row(ws_top, i, card)
     ws_top.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(len(top50)+1, 2)}"
 
-    # ── Sheet 4: 🚨 Validate Manually ──
-    # Inclui cards com qualquer flag de risco de detecção:
-    #   - en_truncation_risk (2026-05-12 v5.3): seller table no cap sem EN visível
-    #   - single_en_seller_risk (v5.8.3 2026-05-18): 1 seller EN → possível mislabeling
-    #   - v5.8.5 (2026-05-19): oversized_collector_risk SOZINHO permanece em Deals,
-    #     mas combinado com single_en_seller_risk aparece aqui (variant +
-    #     idioma duvidoso = JP-mislabeled-as-EN). Mantém escopo enxuto.
-    #   - deals com sinal de oferta falsa (possível lixo / referência volátil)
-    ws_val = wb.create_sheet("🚨 Validate Manually")
-    write_headers(ws_val)
-    validate = sorted(
-        [c for c in cards
-         if c.en_truncation_risk
-         or c.single_en_seller_risk
-         or ((c.flag_lixo or c.flag_ref_volatil)
-             and margem_passa(c.margin_pct, threshold))
-         or (c.oversized_collector_risk and c.single_en_seller_risk)],
-        key=lambda x: x.margin_pct or -999, reverse=True,
-    )
-    for i, card in enumerate(validate, 2):
-        write_card_row(ws_val, i, card)
-    if validate:
-        ws_val.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(validate)+1}"
-
-    # ── Sheet 5: 🚨 TCG Suspect (v5.8) ──
-    # Cards com TCG declarado >10x última venda real do MYP — provável bug do
-    # campo .estat-tcg (caso Jirachi PR-SM_SM161). Excluídos de `🔥 Deals` mas
-    # exibidos aqui pra inspeção manual antes de descartar definitivamente.
-    ws_susp = wb.create_sheet("🚨 TCG Suspect")
-    write_headers(ws_susp)
-    suspects = sorted(
-        [c for c in cards if c.tcg_suspect],
-        key=lambda x: x.margin_pct or -999, reverse=True,
-    )
-    for i, card in enumerate(suspects, 2):
-        write_card_row(ws_susp, i, card)
-    if suspects:
-        ws_susp.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(suspects)+1}"
+    # ── Sheet 4: A conferir ── os dois preços, os dois links e o motivo; sem margem.
+    ws_conf = wb.create_sheet("A conferir")
+    write_headers(ws_conf)
+    for i, card in enumerate(a_conferir, 2):
+        write_card_row(ws_conf, i, card)
+    if a_conferir:
+        ws_conf.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(a_conferir)+1}"
 
     # ── Sheet 6: Summary ──
     ws3 = wb.create_sheet("Summary")
@@ -3422,20 +3385,20 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
     ws3.cell(row=5, column=2, value="English (EN)").font = normal
     ws3.cell(row=6, column=1, value="Total EN Cards").font = label_font
     ws3.cell(row=6, column=2, value=len(cards)).font = normal
+    from myp_summary import count_by_reason   # tardio: myp_summary importa este módulo
     ws3.cell(row=7, column=1, value="Deals Found (clean)").font = label_font
     ws3.cell(row=7, column=2, value=len(deals)).font = bold_green
-    # v5.8: surface TCG suspects + truncation risks no Summary
-    ws3.cell(row=8, column=1, value="🚨 TCG Suspects").font = label_font
-    ws3.cell(row=8, column=2, value=len(suspects)).font = normal
-    # v5.20: deals ≥threshold cuja variante/acabamento TCG não teve match único
-    # (Match Status = REVIEW; referência conservadora — validar manualmente).
-    review_deals = [c for c in deals if c.match_status == "REVIEW"]
-    ws3.cell(row=9, column=1, value="🔎 Variante TCG a validar").font = label_font
-    ws3.cell(row=9, column=2, value=len(review_deals)).font = normal
+    ws3.cell(row=8, column=1, value="A conferir").font = label_font
+    ws3.cell(row=8, column=2, value=len(a_conferir)).font = normal
+    ws3.column_dimensions['D'].width = 60
+    ws3.cell(row=1, column=4, value="A conferir por motivo").font = label_font
+    contagem = count_by_reason("; ".join(duvidas[id(c)]) for c in a_conferir)
+    for i, (motivo, n) in enumerate(contagem.most_common(), 2):
+        ws3.cell(row=i, column=4, value=motivo).font = normal
+        ws3.cell(row=i, column=5, value=n).font = normal
 
     ws3.cell(row=10, column=1, value="Top 10 Deals:").font = Font(bold=True, size=12, name="Arial")
-    top10 = [d for d in deals if not (d.flag_lixo or d.flag_ref_volatil)][:10]
-    for i, d in enumerate(top10, 11):
+    for i, d in enumerate(deals[:10], 11):
         ws3.cell(row=i, column=1, value=d.name).font = normal
         margin_cell = ws3.cell(row=i, column=2, value=f"{d.margin_pct*100:.1f}% — R${d.margin_brl:,.2f}")
         margin_cell.font = bold_green

@@ -187,16 +187,12 @@ def run_once(args) -> tuple[float, dict]:
     # v5.13: o bench precisa demonstrar a SAÍDA (deals), não só velocidade/calls
     # — senão uma otimização que zerasse os deals passaria no gate. Deal = card
     # com margem ≥ threshold (mesma definição do summary do scanner, L1615).
-    # `deals_clean` exclui tcg_suspect (o que de fato entra na sheet 🔥 Deals)
-    # e, v5.20, Match Status REVIEW (variante/acabamento TCG sem match único —
-    # vai pro balde "validar" do summary, não pro limpo) e os sinais de preço.
+    # `deals_clean` é o que de fato entra na sheet 🔥 Deals (sem dúvida).
     stats = dict(sc._stats)
     thr = sc.margin_threshold
     stats["deals"] = sum(1 for c in sc.cards if c.margin_pct and c.margin_pct >= thr)
     stats["deals_clean"] = sum(1 for c in sc.cards
-                               if c.margin_pct and c.margin_pct >= thr and not c.tcg_suspect
-                               and c.match_status != "REVIEW"
-                               and not (c.flag_lixo or c.flag_ref_volatil))
+                               if c.margin_pct and c.margin_pct >= thr and not M.card_doubts(c))
     return wall, stats
 
 

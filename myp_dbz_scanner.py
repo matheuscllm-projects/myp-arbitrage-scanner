@@ -66,7 +66,7 @@ Uso:
         --min-price 50 --delay 1.5 -o results/dbz_<data>.xlsx --resume
     python myp_dbz_scanner.py -o results/dbz_full.xlsx   # catálogo inteiro
 
-Autor: Matheus Chillemi / Claude
+Autor: operador / Claude
 Data: 2026-08-07 (v1.1)
 """
 from __future__ import annotations
@@ -95,6 +95,7 @@ from myp_arbitrage_scanner import (
     MYPScraper,
     PageFailed,
     ScanInterrupted,
+    UNREAD_NOTE,
     checkpoint_age_hours,
     checkpoint_stale,
     JUNK_RATIO,
@@ -106,6 +107,7 @@ from myp_arbitrage_scanner import (
     threshold_label,
     write_status,
 )
+import finish_rule
 from margin import COL_MARGEM, COL_ROI, margem_passa, margem_venda, roi
 
 DBZ_VERSION = "v1.1"
@@ -127,7 +129,7 @@ TCGCSV_DBZ_USER_AGENT = (
 MARGIN_THRESHOLD_DBZ = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_DBZ = 50.0      # piso canônico de singles da frota
 
-DBZ_CHECKPOINT_VERSION = 2  # v2: margem sobre a VENDA (checkpoint v1 tinha margem sobre a compra)
+DBZ_CHECKPOINT_VERSION = 5  # 5: palavra que sobra = a conferir
 
 # Código de carta DBZ: prefixo alfa (+dígitos de set) + hífen + número
 # (+ sufixo de letra). Ex.: FB01-001, FS06-15, BT31-055, P-001, EX23-01.
@@ -383,28 +385,6 @@ def parse_threshold(value: float) -> float:
     return v / 100.0
 
 
-def pick_subtype(prices: dict, prefer_foil: bool = False) -> Optional[tuple[str, float]]:
-    """Escolhe o subtipo de preço TCGplayer (Normal/Foil) da referência.
-
-    - 1 subtipo com market → ele;
-    - dica de foil no anúncio MYP → Foil/Holofoil se existir;
-    - senão o MENOR market entre os subtipos — conservador: nunca superestima
-      a margem (mesma convenção do scanner Pokémon deste repo, que pega o
-      menor preço entre variantes).
-    Sem nenhum market price → None (nunca inventa)."""
-    avail = {k: v for k, v in (prices or {}).items() if v is not None and v > 0}
-    if not avail:
-        return None
-    if len(avail) == 1:
-        return next(iter(avail.items()))
-    if prefer_foil:
-        for k in ("Foil", "Holofoil"):
-            if k in avail:
-                return k, avail[k]
-    key = min(avail, key=lambda k: avail[k])
-    return key, avail[key]
-
-
 def _name_cascade(cands: list[dict], en_name: str,
                   variant_token: Optional[str] = None) -> tuple[Optional[dict], str]:
     """Desambiguação por nome dentro de um escopo NÃO-vazio de candidatos.
@@ -580,9 +560,11 @@ def build_category_index(session, cat: int, cache_dir: Optional[Path],
                 "name_norm": _norm_name(clean),
                 "base_norm": _norm_name(_base_name(clean)),
                 "number": number,
+                "code": code_norm,
                 "rarity": ext.get("Rarity") or "",
                 "url": p.get("url", ""),
                 "prices": {},
+                "subs": set(),   # TODOS os acabamentos, com ou sem preço no dia
                 "lows": {},
                 "cat": cat,
                 "group_id": gid,
@@ -598,6 +580,7 @@ def build_category_index(session, cat: int, cache_dir: Optional[Path],
             if entry is None:
                 continue
             sub = r.get("subTypeName") or "?"
+            entry["subs"].add(sub)
             if r.get("marketPrice") is not None:
                 entry["prices"][sub] = float(r["marketPrice"])
             if r.get("lowPrice") is not None:
@@ -624,7 +607,9 @@ class DbzCardData:
     myp_lowest_en_nm: Optional[float] = None
     en_nm_sellers: int = 0
     en_truncation_risk: bool = False
+    en_unread: bool = False   # oferta EN-NM sem preço legível → REVISAR
     single_en_seller_risk: bool = False
+    finish_doubt: str = ""   # mais de um acabamento possível → REVISAR
     tcg_usd: Optional[float] = None       # market TCGplayer (USD)
     tcg_low_usd: Optional[float] = None   # menor anúncio atual (USD)
     tcg_brl: Optional[float] = None
@@ -814,6 +799,7 @@ class MYPDbzScraper(MYPScraper):
             return None
 
         display, h1_code, en_name = split_myp_title(h1txt)
+        h1_inteiro = " ".join(h1txt.split())
         # campo "Código" da página (dbsm_bt1-073_spr / dbsf_fb01_fb01-139p1):
         # ÚNICA fonte de código no dbsmasters + traz o sufixo de variante.
         field_code, variant_token = parse_myp_product_code(
@@ -830,8 +816,8 @@ class MYPDbzScraper(MYPScraper):
             variant_token = None
         if code_raw and code_raw.lower() not in display.lower():
             display = f"{en_name} - {code_raw}" if en_name else code_raw
-        if variant_token:
-            display = f"{display} ({variant_token.upper()})"
+        variante = f" ({variant_token.upper()})" if variant_token else ""
+        display += variante
 
         # referência ANTES dos sellers: barata (índice local) e alimenta o
         # cost-gate da paginação (só pagina quem ainda pode virar deal).
@@ -842,43 +828,51 @@ class MYPDbzScraper(MYPScraper):
         entry, join_label = find_reference(code_norm, en_name, primary,
                                            secondary, group_id=group_id,
                                            variant_token=variant_token)
-        ref_chosen = None
-        if entry is not None:
-            prefer_foil = "foil" in _norm_name(display)
-            ref_chosen = pick_subtype(entry["prices"], prefer_foil=prefer_foil)
+        # teto para decidir se pagina; a referência sai depois, com o rótulo da oferta mais barata
+        top_usd = max((entry["prices"] if entry is not None else {}).values(), default=0.0)
 
         # ── sellers EN NM (parser herdado) + gate de truncation/paginação ──
         en_prices: list[float] = []
+        en_offers: list[tuple] = []   # (preço, rótulo de acabamento do vendedor)
+        self.extra_rows = []          # ofertas de outro rótulo da mesma página
         en_sellers = 0
+        unread = 0   # ofertas EN-NM sem preço legível
         per_table = []
         seller_tables = soup.select("table.table-striped.table-bordered") or [soup]
         for table in seller_tables:
             st = self._parse_seller_table(table)
             per_table.append(st)
             en_prices.extend(st["en_prices"])
+            en_offers.extend(st["en_offers"])
             en_sellers += st["en"]
+            unread += st["en_unread"]
             if st["jumbo"]:
                 self._stats["jumbo_rows_filtered"] += st["jumbo"]
 
         max_seller_page = self._max_seller_page(soup)
         # sem nenhum EN na página 1 também pagina, se ainda couber deal (ver
         # marketplace_hides_en) — antes a carta sumia como "sem vendedor EN".
-        max_buy = (ref_chosen[1] * fx_usd_brl * (1 - self.margin_threshold)
-                   if ref_chosen else 0.0)
+        max_buy = top_usd * fx_usd_brl * (1 - self.margin_threshold)
         gate = marketplace_hides_en(
             per_table, min(en_prices) if en_prices else None,
             max_buy if max_buy >= self.min_price else 0.0)
 
         truncation_risk = False
+        # Páginas 2+ não lidas: oferta mais cara que o topo da página 1 da marketplace pode ter outra menor adiante.
+        unread_from = None
+        if max_seller_page >= 2:
+            unread_from = max((st["max_price"] for t, st in zip(seller_tables, per_table)
+                               if t.find_parent(id="lista-anuncio-demais-vendedores")), default=0.0)
         too_expensive = False   # parou porque nenhum EN adiante daria deal
         # cost-gate com a REF real (sem ref → linha é validação manual de
         # qualquer jeito; não paginamos, mas registramos o risco).
-        can_be_deal = bool(ref_chosen and ref_chosen[1] * fx_usd_brl >= self.min_price)
+        can_be_deal = top_usd * fx_usd_brl >= self.min_price
         if gate and max_seller_page >= 2 and not can_be_deal:
             self._stats["pagination_skipped_low_tcg"] += 1
-            if ref_chosen is None:
+            if not top_usd:
                 truncation_risk = True
         elif gate and max_seller_page >= 2:
+            unread_from = None   # falha ou limite daqui em diante: truncation_risk
             pages = min(max_seller_page, MAX_SELLER_PAGES)
             log.info(f"  📄 Paginando marketplace de {display or url} "
                      f"(2..{pages} de {max_seller_page})")
@@ -889,13 +883,18 @@ class MYPDbzScraper(MYPScraper):
                     self._stats["seller_page_fetch_failures"] += 1
                     break
                 mkt = page_soup.select_one("#lista-anuncio-demais-vendedores")
-                if mkt is None:
+                pst = self._parse_seller_table(mkt) if mkt is not None else None
+                unread += pst["en_unread"] if pst else 0
+                if pst is None or not pst["max_price"]:
+                    # página anunciada sem oferta legível = não lida (até a última)
+                    truncation_risk = True
                     if pg < pages:
-                        truncation_risk = True
                         self._stats["seller_page_empty_early"] += 1
-                    break
-                pst = self._parse_seller_table(mkt)
+                    if pst is None:
+                        break
+                    continue   # bloco sem preço: as páginas seguintes ainda valem
                 en_prices.extend(pst["en_prices"])
+                en_offers.extend(pst["en_offers"])
                 en_sellers += pst["en"]
                 if pst["jumbo"]:
                     self._stats["jumbo_rows_filtered"] += pst["jumbo"]
@@ -906,62 +905,96 @@ class MYPDbzScraper(MYPScraper):
             if max_seller_page > MAX_SELLER_PAGES:
                 truncation_risk = True
 
+        if unread:
+            truncation_risk = True
+            self._warn_coverage(f"{UNREAD_NOTE}: {display or url} ({url})")
+
         if not en_prices:
             self._stats["skipped_no_en_sellers"] += 1
             if truncation_risk and not too_expensive:
                 self._warn_coverage(f"vendedores não lidos até o fim, pode haver oferta "
                                     f"em inglês: {display or url} ({url})")
             return None
-        lowest_en = min(en_prices)
-        if lowest_en < self.min_price:
+        # uma linha por rótulo, com a oferta mais barata dele; o piso vale por linha
+        cheapest: dict = {}
+        for price, label in en_offers:
+            cheapest[label] = min(price, cheapest.get(label, price))
+        offers = sorted(((p, lab) for lab, p in cheapest.items() if p >= self.min_price),
+                        key=lambda o: (o[0], str(o[1])))
+        if not offers:
             self._stats["skipped_low_price"] += 1
             return None
+        lowest_en = offers[0][0]
 
         if truncation_risk:
             self._stats["en_truncation_risks"] += 1
 
+        def quote(label):
+            if entry is None:
+                return "", []
+            return finish_rule.check_entry([label], display, entry, (primary, secondary),
+                                           f"{edition['title']} {code_norm or ''}",
+                                           offer=finish_rule.offer_words(h1_inteiro + variante, en_name))
+
+        subtype, doubts = quote(offers[0][1])
+
         # ── sem referência → linha honesta na aba própria ──
-        if entry is None or ref_chosen is None:
+        if not subtype:
             if not code_norm and "sem código" in join_label:
                 self._stats["dbz_sem_codigo"] += 1
             motivo = (join_label if entry is None
                       else "produto tcgcsv sem market price")
             self._stats["dbz_sem_ref"] += 1
-            return SemRefRow(
-                name=display, en_name=en_name, code=code_raw or "",
-                edition=edition["title"], section=edition["section"],
-                product_url=url, myp_lowest_en_nm=lowest_en,
-                en_nm_sellers=en_sellers, motivo=motivo,
-            )
+            linhas = [
+                SemRefRow(
+                    name=display, en_name=en_name, code=code_raw or "",
+                    edition=edition["title"], section=edition["section"],
+                    product_url=url, myp_lowest_en_nm=price,
+                    en_nm_sellers=en_sellers, motivo=motivo,
+                )
+                for price, _label in offers]
+            self.semref.extend(linhas[1:])   # nenhuma oferta some por falta de referência
+            return linhas[0]
 
-        subtype, tcg_usd = ref_chosen
-        tcg_low = (entry.get("lows") or {}).get(subtype)
-        tcg_brl = tcg_usd * fx_usd_brl
-        card = DbzCardData(
-            name=display, en_name=en_name, code=code_raw or "",
-            code_norm=code_norm or "", edition=edition["title"],
-            section=edition["section"], product_url=url,
-            myp_lowest_en_nm=lowest_en, en_nm_sellers=en_sellers,
-            en_truncation_risk=truncation_risk,
-            single_en_seller_risk=en_sellers < self.min_en_sellers,
-            tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
-            tcg_product_name=entry["name"], tcg_url=entry["url"],
-            rarity=entry["rarity"], subtype=subtype, join_via=join_label,
-            margin_brl=tcg_brl - lowest_en,
-            margin_pct=margem_venda(tcg_brl, lowest_en),
-            roi_pct=roi(tcg_brl, lowest_en),
-            flag_lixo=lowest_en < JUNK_RATIO * tcg_brl,
-            flag_ref_volatil=ref_volatile(tcg_usd, tcg_low),
-            last_updated=datetime.now().strftime("%Y-%m-%d %H:%M"),
-        )
-        self._stats["dbz_ref_ok"] += 1
-        if card.flag_lixo:
-            self._stats["dbz_flag_lixo"] += 1
-        if card.flag_ref_volatil:
-            self._stats["dbz_flag_ref_volatil"] += 1
-        if card.single_en_seller_risk:
-            self._stats["single_en_seller_risks"] += 1
-        return card
+        rows, seen = [], set()
+        for price, label in offers:
+            subtype, doubts = quote(label)
+            key = ("duvida", label) if doubts else subtype
+            if key in seen:
+                continue   # a mesma versão limpa já saiu numa oferta mais barata
+            seen.add(key)
+            tcg_usd = entry["prices"][subtype]
+            tcg_low = (entry.get("lows") or {}).get(subtype)
+            tcg_brl = tcg_usd * fx_usd_brl
+            card = DbzCardData(
+                name=display, en_name=en_name, code=code_raw or "",
+                code_norm=code_norm or "", edition=edition["title"],
+                section=edition["section"], product_url=url,
+                myp_lowest_en_nm=price, en_nm_sellers=en_sellers,
+                en_truncation_risk=truncation_risk or (unread_from is not None and unread_from < price),
+                en_unread=bool(unread),
+                single_en_seller_risk=en_sellers < self.min_en_sellers,
+                tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
+                finish_doubt="; ".join(doubts),
+                tcg_product_name=entry["name"], tcg_url=entry["url"],
+                rarity=entry["rarity"], subtype=subtype, join_via=join_label,
+                margin_brl=tcg_brl - price,
+                margin_pct=margem_venda(tcg_brl, price),
+                roi_pct=roi(tcg_brl, price),
+                flag_lixo=price < JUNK_RATIO * tcg_brl,
+                flag_ref_volatil=ref_volatile(tcg_usd, tcg_low),
+                last_updated=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            )
+            self._stats["dbz_ref_ok"] += 1
+            if card.flag_lixo:
+                self._stats["dbz_flag_lixo"] += 1
+            if card.flag_ref_volatil:
+                self._stats["dbz_flag_ref_volatil"] += 1
+            if card.single_en_seller_risk:
+                self._stats["single_en_seller_risks"] += 1
+            rows.append(card)
+        self.extra_rows = rows[1:]
+        return rows[0]
 
     # ── checkpoint/resume (espelho do v5.11.4 do Pokémon) ──
     def _save_dbz_checkpoint(self, path: str, done: set) -> None:
@@ -1143,7 +1176,8 @@ class MYPDbzScraper(MYPScraper):
                     self.semref.append(result)
                     continue
                 self.dbz_cards.append(result)
-                if margem_passa(result.margin_pct, self.margin_threshold):
+                self.dbz_cards.extend(self.extra_rows)
+                if margem_passa(result.margin_pct, self.margin_threshold) and not card_doubts(result):
                     log.info(f"  🔥 DEAL: {result.name} | "
                              f"MYP R${result.myp_lowest_en_nm:,.2f} | "
                              f"TCG R${result.tcg_brl:,.2f} | "
@@ -1153,7 +1187,7 @@ class MYPDbzScraper(MYPScraper):
                 self._save_dbz_checkpoint(checkpoint_path, done)
 
         deals = [c for c in self.dbz_cards
-                 if margem_passa(c.margin_pct, self.margin_threshold)]
+                 if margem_passa(c.margin_pct, self.margin_threshold) and not card_doubts(c)]
         log.info("\n" + "═" * 60)
         log.info(f"  Produtos escaneados: {self._stats['products_scanned']}")
         log.info(f"  Cards EN NM ≥ piso: {len(self.dbz_cards) + len(self.semref)}")
@@ -1175,6 +1209,15 @@ class MYPDbzScraper(MYPScraper):
         return self.dbz_cards, self.semref
 
 
+def card_doubts(c) -> list[str]:
+    """Motivos que tiram a oferta do cálculo (a regra mora em `myp_dbz_summary.row_flags`)."""
+    from myp_dbz_summary import row_flags
+    return row_flags({
+        "⚠️ Possível Lixo": c.flag_lixo, "⚠️ Ref Volátil": c.flag_ref_volatil, "⚠️ 1 Seller": c.single_en_seller_risk,
+        "TCG Low US$": c.tcg_low_usd, "TCG US$": c.tcg_usd, "Acabamento a conferir": c.finish_doubt,
+        "⚠️ EN Trunc": "⚠️ SEM PREÇO" if c.en_unread else "⚠️ MAYBE" if c.en_truncation_risk else ""})
+
+
 # ══════════════════════════════════════════════════════════════════════
 # XLSX
 # ══════════════════════════════════════════════════════════════════════
@@ -1185,6 +1228,7 @@ DBZ_HEADERS = [
     "TCG Source", "Subtipo", COL_MARGEM, "Diff (R$)", "NM Sellers",
     "⚠️ EN Trunc", "⚠️ 1 Seller", "⚠️ Possível Lixo", "⚠️ Ref Volátil",
     "Join", "URL", "Updated", "TCG URL", COL_ROI,
+    "A conferir", "Régua", finish_rule.RULE_COLUMN,
 ]
 SEMREF_HEADERS = [
     "Card Name", "EN Name", "Código", "Edition", "Seção",
@@ -1229,21 +1273,31 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
                    10, 10, 10, 12, 12, 26, 55, 16, 55, 14])
     margin_col = DBZ_HEADERS.index(COL_MARGEM) + 1
     roi_col = DBZ_HEADERS.index(COL_ROI) + 1
-    for row, c in enumerate(
-            sorted(cards, key=lambda x: -(x.margin_pct or -999)), start=2):
+    duvidas = {id(c): card_doubts(c) for c in cards}
+    a_conferir = [c for c in cards if duvidas[id(c)]]          # ordem da coleta
+    certas = sorted((c for c in cards if not duvidas[id(c)]), key=lambda x: -(x.margin_pct or -999))
+    for row, c in enumerate(certas + a_conferir, start=2):
         vals = [
             c.name, c.en_name, c.code, c.edition,
             SECTION_LABELS.get(c.section, c.section), c.rarity,
             c.myp_lowest_en_nm, c.tcg_usd, c.tcg_low_usd, c.tcg_brl,
             c.tcg_source, c.subtype, c.margin_pct, c.margin_brl,
             c.en_nm_sellers,
-            "⚠️ MAYBE" if c.en_truncation_risk else "",
+            "⚠️ SEM PREÇO" if c.en_unread else "⚠️ MAYBE" if c.en_truncation_risk else "",
             "⚠️ 1 SELLER" if c.single_en_seller_risk else "",
             "⚠️ LIXO?" if c.flag_lixo else "",
             "⚠️ VOLÁTIL" if c.flag_ref_volatil else "",
             c.join_via, c.product_url, c.last_updated, c.tcg_url,
             c.roi_pct,
         ]
+        motivos = duvidas[id(c)]
+        if motivos:   # fora do cálculo: sem margem, ROI nem diferença
+            for nome in (COL_MARGEM, COL_ROI, "Diff (R$)"):
+                vals[DBZ_HEADERS.index(nome)] = None
+        vals.append("; ".join(motivos))
+        vals.append("" if motivos or c.margin_pct is None or margem_passa(c.margin_pct, threshold)
+                    else f"margem abaixo do corte de {threshold_label(threshold)}")
+        vals.append(finish_rule.RULE)
         for col, v in enumerate(vals, 1):
             cell = ws.cell(row=row, column=col, value=v)
             cell.font = normal
@@ -1255,6 +1309,15 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
                     cell.fill = green_fill
                 elif margem_passa(v, threshold):
                     cell.fill = yellow_fill
+
+    # ── A conferir ── as mesmas linhas, numa aba só delas
+    ws_conf = wb.create_sheet("A conferir")
+    write_headers(ws_conf, DBZ_HEADERS, [ws.column_dimensions[get_column_letter(i)].width
+                                       for i in range(1, len(DBZ_HEADERS) + 1)])
+    for i, linha in enumerate(ws.iter_rows(min_row=2 + len(certas), max_row=1 + len(cards),
+                                           values_only=True) if a_conferir else (), start=2):
+        for col, v in enumerate(linha, 1):
+            ws_conf.cell(row=i, column=col, value=v).font = normal
 
     # ── Sem Ref TCG ──
     ws2 = wb.create_sheet("Sem Ref TCG")
@@ -1268,7 +1331,7 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
 
     # ── Summary ──
     ws3 = wb.create_sheet("Summary")
-    deals = [c for c in cards if margem_passa(c.margin_pct, threshold)]
+    deals = [c for c in certas if margem_passa(c.margin_pct, threshold)]
     pairs = [
         ("Scanner", f"myp_dbz_scanner {DBZ_VERSION} (Dragon Ball)"),
         ("Scan Date", datetime.now().strftime("%Y-%m-%d %H:%M")),
@@ -1279,6 +1342,7 @@ def generate_dbz_xlsx(cards: list[DbzCardData], semref: list[SemRefRow],
         ("Total EN Cards", len(cards)),
         ("Sem Ref TCG", len(semref)),
         ("Deals Found", len(deals)),
+        ("A conferir", len(a_conferir)),
     ]
     for k, v in list((stats or {}).items()):
         if k.startswith("dbz_") or k in (

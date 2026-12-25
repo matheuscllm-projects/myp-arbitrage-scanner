@@ -1,5 +1,143 @@
 # Changelog
 
+## r10: pré-venda, ano no anúncio e Nidoran (2026-12-24)
+
+Testes em `test_r10_2026_12_24.py` (offline).
+- "Pré-venda", "pre order" e "pre sale" não são termo de versão; ♀/♂, "F"/"M" (no Nidoran) e "fêmea"/"macho" viram palavra.
+- Ano escrito só no anúncio, fora da edição, do código e do número da carta, vai a conferir.
+- Regra de versão sobe para "r10": planilha r9 é recusada.
+
+## Palavra que sobra = a conferir (2026-12-24)
+
+Testes em `test_r9_2026_12_24.py` e `test_palavra_que_sobra.py` (offline).
+- **Substitui a lista fechada:** `palavra_que_sobra.py` (arquivo igual em todos os scanners) compara anúncio e
+  produto nos dois sentidos; palavra que só um lado tem vai a conferir.
+- Planilha é conferida linha a linha pela regra (r9). Checkpoints antigos não são retomados.
+- DBZ e One Piece: oferta mais cara que o topo da página 1, sem paginação, fica como incompleta; sem referência,
+  todas as ofertas vão para a aba; irmãs comparadas pelo código normalizado.
+- Empate de preço, motivo da revalidação em "All EN Cards", guarda de zero linhas e corte com decimais.
+- Nome em inglês contido no português (Pokémon): compara o português inteiro. Nome traduzido (treinador): inglês,
+  "(...)", o que vem depois do número e os termos conhecidos. Limite: palavra nova em nome traduzido passa.
+- Rótulo "Full Art" vai a conferir quando o produto não diz; isso pode tirar cartas caras.
+- Limite: título só em português, sem o nome em inglês, sobra inteiro e vai a conferir.
+
+## Aviso de vendas, carta comum x versão e termos novos (2026-12-24)
+
+Testes em `test_r8_2026_12_24.py` (offline).
+- As três entregas avisam no topo: "Preço de referência sem checagem de vendas recentes".
+- **Corrige a entrada abaixo:** a carta comum mais cara que uma versão "(...)" da mesma carta agora vai a conferir.
+- Termos novos: Gold, Box Topper, Championship, Anniversary, Galaxy, SPR, Wanted Poster, Metal Card. A lista
+  continua fechada. Variação numerada ("#2.2") também vai a conferir.
+- O terminal não chama de DEAL a linha abaixo do corte. `scripts/revalidate_deals.py` recusa planilha sem a
+  coluna da regra.
+
+## Uma regra só de acabamento e versão nos três jogos (2026-12-24)
+
+Testes em `test_r7_2026_12_24.py` (offline). A decisão limpa/a conferir mora em `finish_rule.py`,
+usada por Pokémon, Dragon Ball e One Piece.
+- **Corrige a entrada abaixo:** "acabamento sem preço no dia conta" valia só no Pokémon; o índice do
+  DBZ e do One Piece descartava o subtipo sem preço. Agora guarda todos.
+- **Rótulo do vendedor** só confirma se for exatamente um dos conhecidos, e passa a ser lido também no
+  DBZ e no One Piece. Termo de versão no rótulo ou no título sem produto próprio vai a conferir.
+- **Piso:** referência acima do acabamento mais barato do próprio produto (ou da versão comparada) vai
+  a conferir nos três jogos; no Reverse, com o motivo "Reverse mais cara: conferir à mão".
+- **Nenhuma oferta some:** DBZ e One Piece passam a gravar uma linha por rótulo da página (piso de R$50
+  por linha; "1 vendedor" segue contando a página). No Pokémon, a oferta de outro acabamento abaixo do
+  corte ou a conferir também vira linha.
+- **Leituras:** a dúvida vence sempre, também com data. Entre leituras limpas vale o preço mais novo.
+  Limite: para limpar uma dúvida, releia a oferta numa pasta nova.
+- **Planilha gravada antes** (sem a coluna "Regra de versão") é recusada: refaça o scan. O arquivo
+  não é apagado. Checkpoints antigos também não são retomados.
+
+## Acabamento possível em dobro e leituras divergentes (2026-12-24)
+
+Testes em `test_varredura_acabamentos_2026_12_24.py` (offline).
+- **Mais de um acabamento possível = a conferir**, mesmo com a referência no menor preço: "Foil" com
+  Holofoil e Reverse; sem rótulo (ou "Normal") com Normal e Holofoil, ou Normal e Unlimited. Acabamento
+  sem preço no dia conta. Sem rótulo, Reverse e 1ª edição não contam (viriam ditos). "Mirror" vai sempre.
+- **Versão mais cara que a comum da mesma carta** (Master Ball, Poké Ball): só na lista "A conferir",
+  até medir na amostra real.
+- **Juntar chunks:** no mesmo preço, a leitura com dúvida vence a limpa; a mesma página lida em dois
+  arquivos com acabamentos diferentes vai inteira a conferir.
+- **"Normal" x sem rótulo:** contados separados, para a amostra real poder afrouxar um sem o outro.
+- **Texto do vendedor** nas tabelas markdown não vira link, HTML nem e-mail clicável.
+- **"1 vendedor" sozinho** é só aviso nos três jogos (substitui a frase sobre DBZ e One Piece abaixo).
+- **Erro conhecido:** ao juntar, datas 09:00, 09:00 e 11:00 contam como "sem ordem" e as três saem a
+  conferir, embora a das 11:00 seja a mais nova.
+
+## Na dúvida, a oferta sai do cálculo de arbitragem (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam. Testes em `test_a_conferir_2026_12_24.py` e
+`test_consolidado_ordem_2412.py` (offline).
+- **A conferir:** linha com qualquer dúvida fica sem margem, ROI e diferença e sai de Deals,
+  Top 50, Top 10 e totais. Vai para a lista "A conferir" (aba própria), com o motivo.
+  As abas `🚨 Validate Manually` e `🚨 TCG Suspect` deixam de existir. Lista de vendedores
+  lida pela metade, sozinha, passa a tirar a linha. Só 1 vendedor em inglês, sozinho,
+  continua nas Deals (v5.8.4, pedido do operador); junto de outra dúvida ou de número
+  acima do total do set, a linha sai com os dois motivos. DBZ e One Piece já mandavam
+  "1 seller" para REVISAR e seguem assim. Referência real sem versão confirmada (pokemontcg.io, planilha
+  antiga sem status) também sai; reserva `.estat-tcg` sai mesmo com o produto reconhecido.
+- **Régua de compra:** linha certa abaixo do corte fica na `All EN Cards`, com margem e a
+  coluna `Régua`; o Top 50 passa a ter só o que passa no corte.
+- **Juntar chunks** (substitui o "vale a confirmada" das entradas abaixo): junta todas as
+  leituras da mesma oferta e decide uma vez. Com "Updated" válida e diferente em todas, vale
+  só o arquivo mais novo, com o estado dele. Sem isso e com preços diferentes, todas ficam a
+  conferir ("preços diferentes entre leituras, sem data para decidir").
+
+## Uma oferta, uma linha no consolidado (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam. Testes em `test_revisao_9481a35.py` (offline).
+- **Identidade da oferta:** página, produto e acabamento anunciado; status e preço ficam de fora.
+  Mesmo preço: uma linha, e vale a confirmada. Preço diferente em outro arquivo: vale a leitura
+  mais nova pela coluna "Updated". Sem data nos dois lados, empate ou data de um lado só: fica a
+  linha a conferir. No mesmo arquivo, preços diferentes são ofertas diferentes.
+- **Margem:** sem cor em oferta a conferir ou com referência só do MYP, também na aba Deals.
+- **Summary:** as linhas são lidas numa passada só.
+
+## Identidade da oferta e uma só regra de "limpo" (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam.
+- **Juntar chunks:** duas ofertas a conferir do mesmo produto (versão anunciada ou preço
+  diferente) viravam uma. Agora ficam as duas. Outro arquivo com a mesma página conta como
+  releitura: a versão já vista não entra de novo.
+- **Scan direto:** com preço ilegível na página, a oferta principal saía duas vezes.
+- **Limpos:** a aba Summary usa a mesma regra da entrega (`myp_summary.is_clean`); referência
+  de reserva (`.estat-tcg`) deixa de contar como limpa na planilha.
+- **DBZ e One Piece:** linha `⚠️ SEM PREÇO` não ganha cor na margem.
+
+## Oferta em inglês sem preço e linha sem identidade (2026-12-24)
+
+Margem, cortes, câmbio e NM não mudam. Testes em `test_p1_missao_2026_12_24.py` (offline).
+- **Oferta em inglês NM sem preço legível** (Pokémon, DBZ e One Piece): um preço em outro
+  idioma na mesma página a escondia. Agora a linha sai a conferir (REVIEW no Pokémon,
+  `⚠️ SEM PREÇO` em DBZ e One Piece) e o aviso de coleta diz qual carta.
+- **Juntar chunks:** linha sem status, mesmo sem produto TCG, vira REVIEW quando a mesma
+  página tem a confirmada. A oferta a conferir não some mais quando a confirmada vem no
+  arquivo seguinte.
+
+## Versão confirmada e lista cortada (2026-12-23)
+
+Dois erros de preço no Pokémon. Margem, cortes, câmbio e NM não mudam. Testes em
+`test_precos_rodada_b.py` (offline).
+- **Juntar chunks:** com a mesma carta repetida, ficava a linha que chegasse primeiro,
+  mesmo sem versão confirmada. Agora vale a confirmada (VERIFIED). No mesmo chunk, a
+  oferta a conferir e a confirmada aparecem as duas, como no scan direto, em qualquer
+  ordem dos chunks. Se a outra oferta estiver sem status, sai como REVIEW, com o motivo.
+- **Outro acabamento:** a linha extra (ex. Reverse Holo) dizia sempre que a lista de
+  ofertas em inglês estava completa. Agora repete o aviso `⚠️ EN Trunc` da página, também
+  quando a oferta mais barata está abaixo do piso. Com um só vendedor, vai para conferência.
+  O aviso também sai quando há páginas de vendedores não lidas e o preço desse acabamento é
+  maior que o último preço visto na página 1 (pode haver oferta menor adiante).
+- **Página de vendedores ilegível (Pokémon, DBZ e One Piece):** se uma página anunciada
+  abre sem a lista ou sem nenhum preço, mesmo sendo a última, ela não conta como lida e o
+  aviso `⚠️ EN Trunc` sai. Se ela abre com a lista, mas sem preço, as páginas seguintes ainda
+  são lidas (24/12).
+- **Aba Summary:** o Top 10 e "Deals Found (clean)" só trazem ofertas limpas. As de versão
+  a conferir ou preço a validar seguem na aba `🔥 Deals`, com o motivo; as de versão a
+  conferir não ficam mais em verde.
+- **`scripts/revalidate_deals.py`:** oferta a conferir, sem URL ou cuja página não abriu
+  vai para a aba "🔎 A conferir", não para "🔥 Deals Limpos".
+
 ## Sinais contra oferta falsa no Pokémon (2026-12-22)
 
 O scanner Pokémon ganha os dois sinais que DBZ e One Piece já tinham. O preço mínimo do

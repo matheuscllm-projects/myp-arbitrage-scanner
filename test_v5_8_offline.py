@@ -53,6 +53,7 @@ V520_MATCH_COLUMNS = [
     "Match Status", "Match Reason",
     "ROI aquisição %",   # informativo, no fim (não desloca colunas por posição)
     "TCG Low US$", "⚠️ Possível Lixo", "⚠️ Ref Volátil",   # sinais de oferta falsa
+    "A conferir", "Régua", "Regra de versão",
 ]
 
 # NOTE (v5.8.8, 2026-05-29): PT_CONDITION_MARKERS / EN_CONDITION_MARKERS foram
@@ -115,6 +116,7 @@ def make_clean_deal():
         tcg_player_price=200.00,
         myp_last_sale_brl=180.00,
         tcg_suspect=False,
+        tcg_source="tcgcsv", match_status="VERIFIED",
         margin_pct=0.6,
         margin_brl=120.00,
         en_nm_sellers=4,
@@ -133,6 +135,7 @@ def make_borderline_deal():
         tcg_player_price=950.00,
         myp_last_sale_brl=100.00,
         tcg_suspect=False,
+        tcg_source="tcgcsv", match_status="VERIFIED",
         margin_pct=0.9474,
         margin_brl=900.00,
         en_nm_sellers=2,
@@ -149,7 +152,7 @@ def find_card_in_sheet(ws, name_substring):
 
 
 def test_xlsx_end_to_end():
-    """H2 + surfacing: Jirachi NÃO em 🔥 Deals, ESTÁ em 🚨 TCG Suspect."""
+    """H2 + surfacing: Jirachi NÃO em 🔥 Deals, ESTÁ em A conferir."""
     jirachi = make_jirachi()
     clean = make_clean_deal()
     borderline = make_borderline_deal()
@@ -162,20 +165,19 @@ def test_xlsx_end_to_end():
     wb = load_workbook(out)
     print(f"  Sheets: {wb.sheetnames}")
 
-    # Assert 1: 🚨 TCG Suspect existe
-    assert "🚨 TCG Suspect" in wb.sheetnames, "Sheet '🚨 TCG Suspect' ausente"
+    # Assert 1: aba "A conferir" existe
+    assert "A conferir" in wb.sheetnames, "Sheet 'A conferir' ausente"
 
     # Assert 2: Jirachi NÃO em Deals
     ws_deals = wb["🔥 Deals"]
     jirachi_row = find_card_in_sheet(ws_deals, "Jirachi")
     assert jirachi_row is None, f"BUG: Jirachi vazou para 🔥 Deals: {jirachi_row}"
 
-    # Assert 3: Jirachi ESTÁ em Suspect
-    ws_susp = wb["🚨 TCG Suspect"]
+    # Assert 3: Jirachi ESTÁ em A conferir, sem margem
+    ws_susp = wb["A conferir"]
     jirachi_susp = find_card_in_sheet(ws_susp, "Jirachi")
-    assert jirachi_susp is not None, "BUG: Jirachi não apareceu em 🚨 TCG Suspect"
-    # v5.11.1: coluna "TCG US$" inserida em idx 5 → last_sale agora idx 6.
-    print(f"  Jirachi row em Suspect: name={jirachi_susp[0]!r}, last_sale={jirachi_susp[6]}")
+    assert jirachi_susp is not None, "BUG: Jirachi não apareceu em A conferir"
+    assert jirachi_susp[8] is None, jirachi_susp
 
     # Assert 4: clean deal está em Deals
     clean_row = find_card_in_sheet(ws_deals, "Charizard")
@@ -197,9 +199,9 @@ def test_xlsx_end_to_end():
     for row in ws_sum.iter_rows(values_only=True):
         summary_text.append([str(c) if c else "" for c in row])
     flat = "\n".join("|".join(r) for r in summary_text)
-    assert "TCG Suspects" in flat, "Summary não menciona TCG Suspects"
+    assert "TCG suspeito" in flat, "Summary não conta o motivo TCG suspeito"
     assert "Deals Found (clean)" in flat, "Summary não menciona 'Deals Found (clean)'"
-    print(f"  Summary contém TCG Suspects ✓")
+    print(f"  Summary conta o TCG suspeito ✓")
 
     # Cleanup
     Path(out).unlink()
@@ -268,7 +270,8 @@ def test_price_cell_hyperlinks():
         margin_pct=0.3023,
         margin_brl=130.0,
         en_nm_sellers=3,
-        en_truncation_risk=True,     # → Validate Manually
+        en_truncation_risk=True,     # → A conferir
+        tcg_source="tcgcsv", match_status="VERIFIED",
         last_updated="2026-05-29 12:00",
     )
     # v5.8.9: card cuja edition É mapeada → hyperlink DIRETO pokemontcg.io.
@@ -284,6 +287,7 @@ def test_price_cell_hyperlinks():
         margin_pct=0.50,
         margin_brl=120.0,
         en_nm_sellers=5,
+        tcg_source="tcgcsv", match_status="VERIFIED",
         last_updated="2026-05-29 12:00",
     )
     cards = [clean, border, jirachi, trunc, direct]
@@ -295,7 +299,7 @@ def test_price_cell_hyperlinks():
 
     card_sheets = [
         "🔥 Deals", "All EN Cards", "🏆 Top 50 Margin",
-        "🚨 Validate Manually", "🚨 TCG Suspect",
+        "A conferir",
     ]
     checked = 0
     for sname in card_sheets:
@@ -1525,7 +1529,7 @@ def _tcgcsv_deal(name, myp, tcg_brl, usd, rarity="Double Rare"):
     return CardData(
         name=name, edition="Stellar Crown", rarity=rarity,
         product_url=f"https://myp/{name}", myp_lowest_en_nm=myp,
-        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="tcgcsv",
+        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="tcgcsv", match_status="VERIFIED",
         myp_last_sale_brl=myp, margin_pct=(tcg_brl - myp) / tcg_brl,
         margin_brl=tcg_brl - myp, en_nm_sellers=3, last_updated="2026-06-20",
     )
@@ -1835,7 +1839,7 @@ def test_summary_coverage_real_universe_with_zero_deals():
             name=name, edition=ed, rarity="Ultra Rara",
             product_url=f"https://myp/{name}", myp_lowest_en_nm=myp,
             tcg_player_price=myp * 1.05,   # margem ~5% → NÃO é deal ≥30%
-            tcg_real_usd=usd, tcg_source="pokemontcg.io",
+            tcg_real_usd=usd, tcg_source="pokemontcg.io", match_status="VERIFIED",
             myp_last_sale_brl=myp, margin_pct=0.0476, margin_brl=myp * 0.05,
             en_nm_sellers=3, last_updated="2026-06-20",
         )
@@ -1966,7 +1970,7 @@ def _real_deal(name, myp, tcg_brl, usd, rarity="Ultra Rara"):
     return CardData(
         name=name, edition="Surging Sparks", rarity=rarity,
         product_url=f"https://myp/{name}", myp_lowest_en_nm=myp,
-        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="pokemontcg.io",
+        tcg_player_price=tcg_brl, tcg_real_usd=usd, tcg_source="pokemontcg.io", match_status="VERIFIED",
         myp_last_sale_brl=myp, margin_pct=(tcg_brl - myp) / tcg_brl,
         margin_brl=tcg_brl - myp, en_nm_sellers=3, last_updated="2026-06-20",
     )
@@ -1991,8 +1995,8 @@ def test_summary_fallback_deal_not_in_clean():
     assert rc == 0, f"build_markdown retornou {rc}"
     text = Path(md).read_text(encoding="utf-8")
     sec = _section_of(text, "Darumaka")
-    assert sec is not None and "FALLBACK" in sec, \
-        f"Darumaka (fallback) devia estar no balde FALLBACK, está em: {sec!r}\n{text[:900]}"
+    assert sec is not None and "A conferir" in sec, \
+        f"Darumaka (fallback) devia estar em A conferir, está em: {sec!r}\n{text[:900]}"
     assert "limpos" not in (sec or "").lower(), \
         f"BUG: fallback inflado vazou pro balde limpo: {sec!r}"
     Path(xlsx).unlink(); Path(md).unlink()
@@ -2044,9 +2048,9 @@ def test_summary_ci_all_fallback_zero_clean():
     assert "Nenhum deal limpo nesta run" in clean_block, \
         f"CI all-fallback devia dar 0 deals limpos:\n{clean_block[:600]}"
     # Os 2 fallbacks listados no balde dedicado:
-    assert "FALLBACK `.estat-tcg`" in text, "balde fallback ausente"
-    assert _section_of(text, "Charizard ex") and "FALLBACK" in _section_of(text, "Charizard ex")
-    assert _section_of(text, "Mewtwo ex") and "FALLBACK" in _section_of(text, "Mewtwo ex")
+    assert "preço de reserva do MYP" in text, "motivo da reserva ausente"
+    assert "A conferir" in _section_of(text, "Charizard ex")
+    assert "A conferir" in _section_of(text, "Mewtwo ex")
     Path(xlsx).unlink(); Path(md).unlink()
     print("  ci-all-fallback: 0 limpos + 2 no balde fallback ✓")
 
@@ -2069,7 +2073,7 @@ def test_summary_mix_real_and_fallback_deals():
     text = Path(md).read_text(encoding="utf-8")
     assert "limpos" in (_section_of(text, "Iron Hands ex") or "").lower(), \
         "deal real devia estar no balde limpo"
-    assert "FALLBACK" in (_section_of(text, "Roaring Moon") or ""), \
+    assert "A conferir" in (_section_of(text, "Roaring Moon") or ""), \
         "deal fallback devia estar no balde fallback"
     Path(xlsx).unlink(); Path(md).unlink()
     print("  mix: real→limpo, fallback→fallback ✓")
@@ -2095,7 +2099,7 @@ def test_summary_fallback_gate_old_xlsx():
     text = Path(md).read_text(encoding="utf-8")
     assert "limpos" in (_section_of(text, "Iron Hands ex") or "").lower(), \
         "deal real (com USD) devia ficar limpo mesmo em XLSX antigo"
-    assert "FALLBACK" in (_section_of(text, "Roaring Moon") or ""), \
+    assert "A conferir" in (_section_of(text, "Roaring Moon") or ""), \
         "deal fallback (sem USD) devia ir pro balde fallback em XLSX antigo"
     Path(xlsx).unlink(); Path(md).unlink()
     print("  fallback-gate (XLSX antigo): real→limpo, sem-USD→fallback ✓")
@@ -2413,12 +2417,9 @@ def test_summary_dual_flag_deal_single_bucket():
     assert rc == 0, f"build_markdown retornou {rc}"
     text = Path(md).read_text(encoding="utf-8")
     # Dono da linha = balde TCG Suspect…
-    assert "## 🚨 TCG Suspect" in text, f"balde suspect ausente:\n{text[:800]}"
+    assert "TCG suspeito" in text, f"motivo suspect ausente:\n{text[:800]}"
     assert text.count("Dualflag ex") == 1, \
         f"deal dual-flag deve aparecer 1x (saiu {text.count('Dualflag ex')}x):\n{text}"
-    # …e o balde supranumerário fica explicitamente vazio.
-    assert "Nenhum deal com flag supranumerário" in text, \
-        f"balde supranum deveria estar vazio:\n{text[:800]}"
     Path(xlsx).unlink(); Path(md).unlink()
     print("  dual-flag (supranum+suspect): 1 balde só (suspect), sem linha dupla ✓")
 
@@ -2432,7 +2433,7 @@ def test_summary_pipe_in_name_escaped():
     piped = CardData(
         name="Pika|chu ex (055/191)", edition="Surging|Sparks", rarity="Rara",
         product_url="https://myp/pipe", myp_lowest_en_nm=80.0,
-        tcg_player_price=200.0, tcg_real_usd=40.0, tcg_source="pokemontcg.io",
+        tcg_player_price=200.0, tcg_real_usd=40.0, tcg_source="pokemontcg.io", match_status="VERIFIED",
         myp_last_sale_brl=190.0, margin_pct=0.6, margin_brl=120.0,
         en_nm_sellers=3, last_updated="2026-07-03",
     )
@@ -2603,20 +2604,17 @@ def test_normalize_card_name_real_tcgcsv_names():
 
 
 def test_classify_myp_finish_vocab():
-    """v5.20 req. 2: vocabulário da célula td.estoque-lista-nomeenfoil."""
-    from myp_arbitrage_scanner import classify_myp_finish as cf
-    subs = ["Normal", "Holofoil", "Reverse Holofoil"]
-    def ok(label):
-        kind, pred = cf(label)
-        return kind, (None if pred is None else [s for s in subs if pred(s)])
-    assert ok("") == ("padrao", ["Normal", "Holofoil"])
-    assert ok("Normal") == ("padrao", ["Normal", "Holofoil"])
-    assert ok("Foil") == ("foil", ["Holofoil", "Reverse Holofoil"])
-    assert ok("Reverse Foil") == ("foil", ["Reverse Holofoil"])
-    assert ok("Full-Art") == ("foil", ["Holofoil"])
-    assert ok("Altered Art") == ("especial", None)
-    assert ok(None) == ("ausente", None)
-    assert ok("Promo Stamp") == ("desconhecido", None)
+    """v5.20 req. 2 (r7: `finish_rule`): o rótulo exato escolhe o subtype; o resto é a conferir."""
+    import finish_rule
+    subs = {"Normal": 1.0, "Holofoil": 2.0, "Reverse Holofoil": 3.0}
+    def ref(label):
+        return finish_rule.check([label], "Pika", "Pika", set(subs), subs)
+    assert ref("Reverse Foil") == ("Reverse Holofoil", [finish_rule.REVERSE_DEARER])
+    assert "fullart" in ref("Full-Art")[1][0]        # r9: o produto não diz "full art"
+    for label in ("", "Normal", "Foil"):
+        assert "mais de um acabamento" in ref(label)[1][0], label
+    for label in ("Altered Art", "Promo Stamp", "Cosmos Holo"):
+        assert "desconhecido" in ref(label)[1][0], label
     print("  vocabulário de acabamento MYP → subtypes TCG ✓")
 
 
@@ -2639,15 +2637,16 @@ def test_quote_finish_selects_subtype():
     Normal US$0,07 × Reverse US$0,25) — antes era sempre o menor."""
     sc = _variants_scraper(SSP)
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], ["Foil"])
-    assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Reverse Holofoil", 0.25), q
+    assert (q["status"], q["finish"], q["usd"]) == ("REVIEW", "Reverse Holofoil", 0.25), q   # r7: piso
+    assert q["reason"].startswith("Reverse mais cara"), q
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], [""])
     assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Normal", 0.07), q
     # célula ausente (drift) → sem restrição → menor entre acabamentos (legado)
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], [None])
-    assert (q["status"], q["finish"], q["usd"]) == ("VERIFIED", "Normal", 0.07), q
+    assert (q["status"], q["finish"], q["usd"]) == ("REVIEW", "Normal", 0.07), q
     # empate de preço com rótulos diferentes → união → menor
     q = sc._tcgcsv_quote("Alolan Dugtrio (123/191)", SSP[1], ["", "Foil"])
-    assert (q["status"], q["usd"]) == ("VERIFIED", 0.07), q
+    assert (q["status"], q["usd"]) == ("REVIEW", 0.07), q
     print("  acabamento MYP escolhe o subtype (Foil→Reverse, vazio→Normal) ✓")
 
 
@@ -2657,7 +2656,7 @@ def test_quote_foil_ambiguous_takes_min():
     sc = _variants_scraper(PRE)
     q = sc._tcgcsv_quote("Umbreon (059/131)", PRE[1], ["Foil"])
     assert (q["status"], q["product_id"], q["finish"], q["usd"]) == \
-        ("VERIFIED", 610414, "Holofoil", 0.47), q
+        ("REVIEW", 610414, "Holofoil", 0.47), q
     assert "menor preço" in q["reason"], q["reason"]
     print("  Foil ambíguo (Holofoil/Reverse) → menor preço ✓")
 
@@ -2670,14 +2669,14 @@ def test_quote_pattern_variants_never_pick_expensive():
     q = sc._tcgcsv_quote("Umbreon (059/131)", PRE[1], [""])
     assert (q["status"], q["product_id"], q["usd"]) == ("VERIFIED", 610414, 0.47), q
     q = sc._tcgcsv_quote("Umbreon (Master Ball Pattern) (059/131)", PRE[1], [""])
-    assert (q["status"], q["product_id"], q["usd"]) == ("VERIFIED", 610679, 73.07), q
+    assert (q["status"], q["product_id"], q["usd"]) == ("REVIEW", 610679, 73.07), q
     q = sc._tcgcsv_quote("Umbreon Master Ball (059/131)", PRE[1], [""])
     assert q["status"] == "REVIEW", q
     assert (q["product_id"], q["usd"]) == (610414, 0.47), q
     assert "3 produtos TCG com o nº 059/131" in q["reason"], q["reason"]
     q = sc._tcgcsv_quote("Klink (061/086)", BLK[1], ["Foil"])
     assert (q["status"], q["product_id"], q["finish"], q["usd"]) == \
-        ("VERIFIED", 642180, "Reverse Holofoil", 0.17), q
+        ("REVIEW", 642180, "Reverse Holofoil", 0.17), q   # r7: Reverse acima do piso
     print("  variantes Poké/Master Ball: nome exato decide; senão REVIEW c/ a mais barata ✓")
 
 
@@ -2711,8 +2710,9 @@ def test_quote_mew_metal_card():
     sufixo ' - NNN/MMM' no MEIO do nome não impede o match exato."""
     sc = _variants_scraper(MEW)
     q = sc._tcgcsv_quote("Mew ex (205/165)", MEW[1], [""])
+    # r8: a comum custa mais que a versão "(151 Metal Card)": a conferir
     assert (q["status"], q["product_id"], q["finish"], q["usd"]) == \
-        ("VERIFIED", 517051, "Holofoil", 27.81), q
+        ("REVIEW", 517051, "Holofoil", 27.81), q
     q = sc._tcgcsv_quote("Mew ex (151 Metal Card) (205/165)", MEW[1], [""])
     assert (q["status"], q["product_id"], q["usd"]) == ("VERIFIED", 519481, 22.86), q
     print("  Mew ex base × 151 Metal Card resolvidos pelo nome ✓")
@@ -2738,7 +2738,7 @@ def test_quote_altered_and_unknown_labels_review():
     sc = _variants_scraper(SSP)
     for lab in ("Altered Art", "Promo Stamp"):
         q = sc._tcgcsv_quote("Alolan Dugtrio (208/191)", SSP[1], [lab])
-        assert q["status"] == "REVIEW" and "não verificável" in q["reason"], (lab, q)
+        assert q["status"] == "REVIEW" and "desconhecido" in q["reason"], (lab, q)
         assert q["usd"] == 8.62, q
     assert sc._tcgcsv_quote("Nada (999/191)", SSP[1], [""]) is None, \
         "cid sem candidatos → None (caller segue o caminho legado)"
@@ -2765,7 +2765,7 @@ def test_scrape_product_variant_match_e2e():
     card = sc.scrape_product("https://mypcards.com/pokemon/produto/1/umbreon-mb", PRE[1])
     assert card is not None
     assert (card.match_status, card.tcg_product_id, card.tcg_source) == \
-        ("VERIFIED", 610679, "tcgcsv"), card
+        ("REVIEW", 610679, "tcgcsv"), card   # versão mais cara: só na lista à parte
     assert abs(card.tcg_real_usd - 73.07) < 1e-6 and card.myp_finish == "(vazio)", card
     assert abs(card.margin_pct - (73.07 * 5.0 - 250.0) / (73.07 * 5.0)) < 1e-9, card.margin_pct
 
@@ -2778,7 +2778,7 @@ def test_scrape_product_variant_match_e2e():
     assert (card.match_status, card.tcg_product_id) == ("REVIEW", 610414), card
     assert abs(card.tcg_real_usd - 0.47) < 1e-6, card.tcg_real_usd
     assert card.margin_pct is not None, "margem da linha REVIEW não é suprimida"
-    assert sc._stats["tcgcsv_match_verified"] == 1 and sc._stats["tcgcsv_match_review"] == 1
+    assert sc._stats["tcgcsv_match_review"] == 2
     print("  e2e: VERIFIED Master Ball exato; REVIEW mantém a linha c/ ref conservadora ✓")
 
 
@@ -2802,7 +2802,7 @@ def test_scrape_product_bilingual_title_uses_en_name():
                          "900,00", [("250,00", "")])
     sc._get = lambda url, save_debug=False: BeautifulSoup(html, "lxml")
     card = sc.scrape_product("https://mypcards.com/pokemon/produto/4/umbreon-mb", PRE[1])
-    assert (card.match_status, card.tcg_product_id) == ("VERIFIED", 610679), card.match_reason
+    assert (card.match_status, card.tcg_product_id) == ("REVIEW", 610679), card.match_reason
     print("  título bilíngue: nome EN depois do nº casa o produto tcgcsv ✓")
 
 
@@ -2858,11 +2858,11 @@ def test_summary_review_bucket_keeps_canonical_table():
         in text, "tabela canônica dos limpos mudou"
     assert "limpos" in (_section_of(text, "Venusaur ex") or "").lower()
     sec = _section_of(text, "Umbreon Master Ball")
-    assert sec is not None and "variante/acabamento TCG a validar" in sec, sec
+    assert sec is not None and "A conferir" in sec, sec
     line = next(l for l in text.splitlines() if "Umbreon Master Ball" in l and l.startswith("|"))
     assert "nenhum com o nome exato" in line, line
     assert "[oferta](" in line and "[TCG](https://www.tcgplayer.com/product/610414)" in line, line
-    assert "**🔎 Variante a validar:** 1" in text
+    assert "**A conferir (fora do cálculo):** 1" in text
     Path(xlsx).unlink(); Path(md).unlink()
     print("  summary: REVIEW em balde próprio (Motivo + 2 links); tabela limpa intacta ✓")
 
