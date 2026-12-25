@@ -316,9 +316,9 @@ def test_pokemon_oferta_fora_do_corte_nao_some(monkeypatch, ofertas, precos):
 N, H, RH, F = "Normal", "Holofoil", "Reverse Holofoil", "Foil"
 # rótulo do vendedor -> acabamentos que ele aponta
 APONTA = {"": {N, H, F}, "Normal": {N, H, F}, "Foil": {H, RH, F}, "Reverse": {RH}, "Reverse Foil": {RH},
-          "Holo": {H, F}, "Holofoil": {H, F}, "Full Art": {H, F}}
+          "Holo": {H, F}, "Holofoil": {H, F}}
 TERMOS = ["Cosmos Holo", "Stamped Holo", "Master Ball Foil", "Prize Pack Holo", "Holo Staff", "1st Edition Holo",
-          "Mirror", "Altered Art", "Winner", "Prerelease", "Parallel", "Promo Stamp", "?"]
+          "Mirror", "Altered Art", "Full Art", "Winner", "Prerelease", "Parallel", "Promo Stamp", "?"]
 TABELAS = [{N: 3.0}, {H: 3.0}, {RH: 3.0}, {F: 3.0}, {N: 3.0, H: 4.0}, {N: 3.0, RH: 4.0}, {N: 3.0, F: None},
            {H: 3.0, RH: 4.0}, {N: None, F: 3.0}, {F: None, N: 3.0, RH: 4.0}]
 

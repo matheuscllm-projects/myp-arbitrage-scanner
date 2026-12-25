@@ -96,7 +96,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
 
     deals_ws = wb_in["🔥 Deals"]
     headers = [c.value for c in next(deals_ws.iter_rows(min_row=1, max_row=1))]
-    finish_rule.require_rule(headers, strict=True)
+    finish_rule.require_rule(headers, strict=True, rows=list(deals_ws.iter_rows(min_row=2, values_only=True)))
     url_idx = headers.index("URL")
     name_idx = headers.index("Card Name")
     status_idx = headers.index("Match Status") if "Match Status" in headers else None
@@ -154,14 +154,18 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
 
         time.sleep(delay)
 
+    processadas = len(clean) + len(review) + len(suspect)   # antes de somar as herdadas
     # Quem já chegou "a conferir" do scan segue na lista, com o motivo que trouxe.
     if "A conferir" in wb_in.sheetnames:
         linhas = wb_in["A conferir"].iter_rows(values_only=True)
         cab = list(next(linhas))
-        review += [(r, r[cab.index("A conferir")]) for r in linhas if r[name_idx]]
+        herdadas = [r for r in linhas if r[name_idx]]
+        finish_rule.require_rule(cab, strict=True, rows=herdadas)
+        review += [(r, r[cab.index("A conferir")]) for r in herdadas]
 
     # Fora do cálculo não leva margem, ROI nem diferença, nem na cópia da All EN Cards.
-    fora = {tuple(r) for r, _ in review} | {tuple(r) for r, _ in suspect}
+    fora = {tuple(r): m for r, m in review}
+    fora.update({tuple(r): "TCG suspeito na revalidação" for r, _ in suspect})
     calculo = [i for i, h in enumerate(headers) if h in (COL_MARGEM, COL_ROI, "Diff (R$)")]
 
     def sem_conta(r):
@@ -177,8 +181,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
     # plain strings — see add_card_hyperlinks.py v5.8.6 bug #1 fix). Without
     # this guard the script exits 0 with empty output and the operator only
     # notices when they open the XLSX and find empty Deals sheet.
-    processed = len(clean) + len(review) + len(suspect)
-    if processed == 0 and len(rows) > 0:
+    if processadas == 0 and len(rows) > 0:
         log.error(
             f"REVALIDATE FAILED: 0/{len(rows)} rows processed "
             f"(skipped_no_name={skipped_no_name}). Card Name likely None - "
@@ -222,7 +225,13 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
         src = wb_in["All EN Cards"]
         ws_all = wb_out.create_sheet("All EN Cards")
         for row in src.iter_rows(values_only=True):
-            ws_all.append(sem_conta(row) if row in fora else row)
+            if row in fora:
+                motivo = fora[row]
+                row = sem_conta(row)
+                if "A conferir" in headers:
+                    i = headers.index("A conferir")
+                    row[i] = row[i] or motivo
+            ws_all.append(row)
         _style_header(ws_all, headers, fill="DCE6F1")
         _apply_data_formats(ws_all, headers)
 

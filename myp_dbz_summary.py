@@ -117,7 +117,7 @@ def _sheet_records(wb, sheet_name: str) -> list[dict]:
         return []
     headers = list(rows[0])
     require_new_margin(headers)
-    finish_rule.require_rule(headers)
+    finish_rule.require_rule(headers, rows=rows[1:])
     out = []
     for r in rows[1:]:
         rec = dict(zip(headers, r))

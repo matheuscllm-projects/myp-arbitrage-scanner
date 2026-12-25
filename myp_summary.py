@@ -339,7 +339,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
         if rows:
             headers = list(rows[0])
             require_new_margin(headers)
-            finish_rule.require_rule(headers)
+            finish_rule.require_rule(headers, rows=rows[1:])
             for r in rows[1:]:
                 rec = dict(zip(headers, r))
                 if rec.get("Card Name"):

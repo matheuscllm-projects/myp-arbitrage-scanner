@@ -1,5 +1,16 @@
 # Changelog
 
+## Palavra que sobra = a conferir (2026-12-24)
+
+Testes em `test_r9_2026_12_24.py` e `test_palavra_que_sobra.py` (offline).
+- **Substitui a lista fechada:** `palavra_que_sobra.py` (arquivo igual em todos os scanners) compara anúncio e
+  produto nos dois sentidos; palavra que só um lado tem vai a conferir.
+- Planilha é conferida linha a linha pela regra (r9). Checkpoints antigos não são retomados.
+- DBZ e One Piece: oferta mais cara que o topo da página 1, sem paginação, fica como incompleta; sem referência,
+  todas as ofertas vão para a aba; irmãs comparadas pelo código normalizado.
+- Empate de preço, motivo da revalidação em "All EN Cards", guarda de zero linhas e corte com decimais.
+- Limite: título só em português, sem o nome em inglês, sobra inteiro e vai a conferir.
+
 ## Aviso de vendas, carta comum x versão e termos novos (2026-12-24)
 
 Testes em `test_r8_2026_12_24.py` (offline).

@@ -109,7 +109,7 @@ MIN_EDITIONS_EXPECTED = 200      # v5.4 C2: catalog scrape sanity floor (~326 es
 # Guardas contra oferta falsa (valem para Pokémon, DBZ e One Piece):
 JUNK_RATIO = 0.5            # oferta MYP < 50% da ref = possível lixo → validar
 VOLATILE_REF_RATIO = 2.0    # ref vs menor anúncio TCG divergindo >2× → validar
-CHECKPOINT_VERSION = 6  # 6: termos novos e comum mais cara que versão "(...)"
+CHECKPOINT_VERSION = 7  # 7: palavra que sobra = a conferir
 # Checkpoint serve pra retomar a coleta EM ANDAMENTO, nunca a de outro dia: as
 # linhas restauradas saem com o preço (oferta, TCG e câmbio) de quando foram
 # lidas. Um grupo leva ~2h30; acima deste limite, `--resume` recomeça do zero.
@@ -558,6 +558,12 @@ def _ascii_fold(text) -> str:
     t = "".join(ch for ch in t if not unicodedata.combining(ch))
     t = _APOSTROPHES_RE.sub("", t)
     return re.sub(r"[^a-z0-9]+", " ", t.lower()).strip()
+
+
+def _offer_words(card_name, alt_names) -> str:
+    """O que comparar com o produto em inglês: o nome em inglês do título e os "(...)" do nome em português."""
+    en = next((n for n in alt_names or [] if n), "")
+    return " ".join([en, *re.findall(r"\([^()]*\)", card_name or "")]) if en else str(card_name or "")
 
 
 def normalize_card_name(name) -> str:
@@ -2162,7 +2168,9 @@ class MYPScraper:
                         for c in cands if c is not ident]
             sub, doubts = finish_rule.check(
                 labels, " ".join(filter(None, [card_name, *(alt_names or [])])), ident["name"],
-                set(priced) | set(ident.get("subs", ())), priced, siblings)
+                set(priced) | set(ident.get("subs", ())), priced, siblings,
+                offer=_offer_words(card_name, alt_names), neutral=f"{edition_name} {myp_num}",
+                unique=bool(den_ok) and len(cands) == 1)
             if review or doubts:
                 reason = "; ".join([*doubts, *review, how]) + " → ref = menor preço compatível"
                 quote = _quote("REVIEW", ident, sub, priced[sub], reason)
@@ -2733,7 +2741,7 @@ class MYPScraper:
             is_new = version not in seen
             seen.add(version)
             price = min(prices)
-            if (q["status"] != "VERIFIED" and price == card.myp_lowest_en_nm
+            if (q["status"] != "VERIFIED" and card.match_status != "VERIFIED" and price == card.myp_lowest_en_nm
                     and finish_label_display(label) in card.myp_finish.split("/")):
                 continue   # é a própria oferta da linha principal
             if not is_new or price < self.min_price:
@@ -3266,7 +3274,7 @@ def generate_xlsx(cards: list[CardData], output_path: str, threshold: float):
             "⚠️ VOLÁTIL" if card.flag_ref_volatil else "",
             "; ".join(motivos),
             "" if motivos or margem is None or margem_passa(margem, threshold)
-            else f"margem abaixo do corte de {threshold:.0%}",
+            else f"margem abaixo do corte de {threshold_label(threshold)}",
             finish_rule.RULE,
         ]
         USD_COL = 6  # v5.11.1: "TCG US$" — formato USD, não BRL

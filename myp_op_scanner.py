@@ -151,7 +151,7 @@ TCGCSV_OP_BASE = "https://tcgcsv.com/tcgplayer"
 MARGIN_THRESHOLD_OP = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_OP = 50.0      # piso canônico de singles da frota
 
-OP_CHECKPOINT_VERSION = 4  # 4: termos de versão novos (finish_rule)
+OP_CHECKPOINT_VERSION = 5  # 5: palavra que sobra = a conferir
 
 # Campo "Código" da página de produto One Piece (sonda 2026-08-09):
 #   "one_op17_op17-001"    (edição + código da carta)
@@ -437,6 +437,7 @@ def build_op_index(session, cache_dir: Optional[Path],
                 "name_norm": _norm_name_op(clean),
                 "base_norm": _norm_name_op(_base_name(clean)),
                 "number": number,
+                "code": code_norm,
                 "rarity": ext.get("Rarity") or "",
                 "url": p.get("url", ""),
                 "prices": {},
@@ -723,6 +724,11 @@ class MYPOpScraper(MYPScraper):
             max_buy if max_buy >= self.min_price else 0.0)
 
         truncation_risk = False
+        # Páginas 2+ não lidas: oferta mais cara que o topo da página 1 da marketplace pode ter outra menor adiante.
+        unread_from = None
+        if max_seller_page >= 2:
+            unread_from = max((st["max_price"] for t, st in zip(seller_tables, per_table)
+                               if t.find_parent(id="lista-anuncio-demais-vendedores")), default=0.0)
         too_expensive = False   # parou porque nenhum EN adiante daria deal
         can_be_deal = top_usd * fx_usd_brl >= self.min_price
         if gate and max_seller_page >= 2 and not can_be_deal:
@@ -730,6 +736,7 @@ class MYPOpScraper(MYPScraper):
             if not top_usd:
                 truncation_risk = True
         elif gate and max_seller_page >= 2:
+            unread_from = None   # falha ou limite daqui em diante: truncation_risk
             pages = min(max_seller_page, MAX_SELLER_PAGES)
             log.info(f"  📄 Paginando marketplace de {display or url} "
                      f"(2..{pages} de {max_seller_page})")
@@ -789,7 +796,8 @@ class MYPOpScraper(MYPScraper):
         def quote(label):
             if entry is None:
                 return "", []
-            return finish_rule.check_entry([label], display, entry, (self.op_index,))
+            return finish_rule.check_entry([label], display, entry, (self.op_index,),
+                                           f"{edition['title']} {code_norm or ''}")
 
         subtype, doubts = quote(offers[0][1])
 
@@ -800,12 +808,16 @@ class MYPOpScraper(MYPScraper):
             motivo = (join_label if entry is None
                       else "produto tcgcsv sem market price")
             self._stats["op_sem_ref"] += 1
-            return OpSemRefRow(
-                name=display, en_name=en_name, code=code_raw or "",
-                edition=edition["title"], section=edition["section"],
-                product_url=url, myp_lowest_en_nm=lowest_en,
-                en_nm_sellers=en_sellers, motivo=motivo,
-            )
+            linhas = [
+                OpSemRefRow(
+                    name=display, en_name=en_name, code=code_raw or "",
+                    edition=edition["title"], section=edition["section"],
+                    product_url=url, myp_lowest_en_nm=price,
+                    en_nm_sellers=en_sellers, motivo=motivo,
+                )
+                for price, _label in offers]
+            self.semref.extend(linhas[1:])   # nenhuma oferta some por falta de referência
+            return linhas[0]
 
         rows, seen = [], set()
         for price, label in offers:
@@ -822,7 +834,8 @@ class MYPOpScraper(MYPScraper):
                 code_norm=code_norm or "", edition=edition["title"],
                 section=edition["section"], product_url=url,
                 myp_lowest_en_nm=price, en_nm_sellers=en_sellers,
-                en_truncation_risk=truncation_risk, en_unread=bool(unread),
+                en_truncation_risk=truncation_risk or (unread_from is not None and unread_from < price),
+                en_unread=bool(unread),
                 single_en_seller_risk=en_sellers < self.min_en_sellers,
                 tcg_usd=tcg_usd, tcg_low_usd=tcg_low, tcg_brl=tcg_brl,
                 finish_doubt="; ".join(doubts),
@@ -1130,7 +1143,7 @@ def generate_op_xlsx(cards: list[OpCardData], semref: list[OpSemRefRow],
                 vals[OP_HEADERS.index(nome)] = None
         vals.append("; ".join(motivos))
         vals.append("" if motivos or c.margin_pct is None or margem_passa(c.margin_pct, threshold)
-                    else f"margem abaixo do corte de {threshold:.0%}")
+                    else f"margem abaixo do corte de {threshold_label(threshold)}")
         vals.append(finish_rule.RULE)
         for col, v in enumerate(vals, 1):
             cell = ws.cell(row=row, column=col, value=v)

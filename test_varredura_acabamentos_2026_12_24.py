@@ -11,7 +11,8 @@ N, H, R, E1, UN = "Normal", "Holofoil", "Reverse Holofoil", "1st Edition", "Unli
 # rótulo do MYP -> subtipos que ele pode ser; None = nunca decide. Reverse e 1ª edição vêm ditas no rótulo.
 MEANING = {"": {N, H, UN}, "Normal": {N, H, UN}, "Regular": {N, H, UN}, "Comum": {N, H, UN},
            "Padrão": {N, H, UN}, "Non Foil": {N, H, UN}, "Sem Foil": {N, H, UN},
-           "Foil": {H, R}, "Reverse": {R}, "Reverse Foil": {R}, "Holo": {H}, "Holo Foil": {H}, "Full Art": {H},
+           "Foil": {H, R}, "Reverse": {R}, "Reverse Foil": {R}, "Holo": {H}, "Holo Foil": {H},
+           "Full Art": None,   # r9: "full art" é palavra que o produto não diz
            "Altered Art": None, "Mirror": None, "Mirror Foil": None, "Reverse Mirror": None, "Master Ball": None,
            "1st Edition": None, "Etched": None, None: {N, H, R, E1, UN}}
 TABLES = [{N}, {H}, {R}, {N, R}, {H, R}, {N, H}, {N, H, R}, {E1, UN}]

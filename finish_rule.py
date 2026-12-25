@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from palavra_que_sobra import finishes, leftover
+
 FOIL_DOUBT = "Foil com mais de um acabamento possível"
 NO_LABEL_DOUBT = "sem rótulo, mais de um acabamento possível"
 NORMAL_DOUBT = "rótulo Normal, mais de um acabamento possível"   # contado à parte: pode afrouxar sozinho
@@ -39,31 +41,13 @@ PREDICATES = {
 # A referência é o preço do TCGplayer; o scanner não confere vendas recentes (mesmo texto da Liga).
 NO_SALES_CHECK = "Preço de referência sem checagem de vendas recentes"
 
-# Termo que muda a versão: vale se o produto casado não o tiver no nome.
-# shortcut: lista fechada (nomes do tcgcsv guardados nos testes e no parecer); termo novo sem "(...)" passa,
-# revisar quando houver o catálogo inteiro.
-_TERM_RE = re.compile(
-    r"\b(cosmos|cracked ice|stamp|master ball|poke ball|energy symbol|prize pack|staff|winner|finalist|judge|"
-    r"prerelease|parallel|manga|jumbo|oversize|shadowless|league|exclusive|mirror|altered|error|misprint|"
-    r"1st edition|gold|box topper|championships?|anniversary|galaxy|spr|wanted poster|metal card)\b")
-
-
-# Mesma versão com dois nomes (MYP "Alternate Art" = TCGplayer "Parallel").
-_SAME = ((r"\b(alternate art|alt art)\b", "parallel"), (r"\bstamped\b", "stamp"),
-         (r"\bmasterball\b|\bbola mestre\b", "master ball"), (r"\bpokeball\b", "poke ball"),
-         (r"\b(first edition|1a edicao|1st ed|1a ed)\b", "1st edition"), (r"\bpre release\b", "prerelease"),
-         (r"\boversized\b", "oversize"))
+# O que é versão quem decide é `palavra_que_sobra` (palavra que só um lado tem); aqui só o que é neutro no MYP.
+# shortcut: nome traduzido sem o nome em inglês no título sobra inteiro e vai a conferir.
+NEUTRO = "comum padrao regular normal sem foil ingles nm quase nova"
 
 
 def _canon(text) -> str:
-    t = fold(text)
-    for pattern, word in _SAME:
-        t = re.sub(pattern, word, t)
-    return t
-
-
-def version_terms(*texts) -> set[str]:
-    return {m for t in texts for m in _TERM_RE.findall(_canon(t))}
+    return re.sub(r"(?i)\b(alternate art|alt art)\b", "parallel", str(text or ""))
 
 
 def _qualifiers(title, product_name) -> set[str]:
@@ -82,13 +66,15 @@ def _base(name) -> str:
 
 
 def check(labels, title: str, product_name: str, subs, priced: dict, siblings=(),
-          by_name: bool = False) -> tuple[str, list[str]]:
+          by_name: bool = False, offer: str | None = None, neutral: str = "",
+          unique: bool = False) -> tuple[str, list[str]]:
     """(subtipo da referência, motivos). Motivos vazios = oferta limpa; subtipo "" = nenhum com preço.
 
     `labels`: rótulos do vendedor na oferta mais barata (None = sem a célula); `subs`: TODOS os acabamentos
     do produto; `priced`: {acabamento: preço}; `siblings`: [(nome, menor preço | None)] dos outros do mesmo
-    número, no mesmo escopo do casamento; `by_name`: o produto foi casado pelo nome (DBZ e One Piece); sem isso,
-    a versão "(...)" do produto também precisa vir da oferta."""
+    número, no mesmo escopo do casamento; `by_name`: casamento pelo nome (DBZ e One Piece), em que "Alternate Art"
+    é o "Parallel" do TCGplayer; `offer`: texto a comparar palavra a palavra (padrão: o título); `neutral`: edição,
+    número e código; `unique`: o número completo bate e nenhum outro produto da edição o tem."""
     labels = list(labels or [])
     said = [lab for lab in labels if lab is not None]
     reasons: list[str] = []
@@ -99,29 +85,24 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
     unknown = sorted({str(lab).strip() for lab in said if not known(lab)})
     if unknown:
         reasons.append("rótulo de acabamento desconhecido: '" + "', '".join(unknown) + "'")
-    extra = version_terms(title, *said) - version_terms(product_name)
-    # "#2.2" é um identificador inteiro, não o número da carta
-    extra |= set(re.findall(r"#\s?\d+\.\d+", " ".join(map(str, [title, *said]))))
-    extra |= {q for q in _qualifiers(title, product_name) if q not in LABELS and not any(t in q for t in extra)}
-    if extra:
-        reasons.append("termo de versão sem preço próprio: " + ", ".join(sorted(extra)))
-
-    if not by_name:   # Pokémon casa por número: a versão do produto precisa vir da oferta
-        offer = f" {_canon(' '.join([title or '', *map(str, said)]))} "
-        unsaid = {q for q in _qualifiers(product_name, "") if f" {q} " not in offer}
-        if unsaid:
-            reasons.append("o produto é uma versão que a oferta não diz: " + ", ".join(sorted(unsaid)))
+    texto = " ".join([offer if offer is not None else str(title or ""), *map(str, said)])
+    produto = re.sub(r"\s-\s+[A-Z]*\d+[A-Z]?(?:/[A-Z]*\d+)?(?=\s|$)", "", str(product_name or ""))   # número
+    if by_name:
+        texto, produto = _canon(texto), _canon(produto)
+    so_oferta, so_produto = leftover(texto, produto, f"{NEUTRO} {neutral}", only_product=unique)
+    if so_oferta:
+        reasons.append("termo de versão sem preço próprio: " + ", ".join(so_oferta))
+    if so_produto:
+        reasons.append("o produto é uma versão que a oferta não diz: " + ", ".join(so_produto))
     kinds = {LABELS[fold(lab)] for lab in said if known(lab) and fold(lab)}
-    name = fold(title)
+    name = finishes(title)
     in_title = set()
-    if re.search(r"\b(?:non|nao|sem) foil\b", name):
+    if name & {"nonholo", "nonreverse"}:
         in_title.add("padrao")
-    elif re.search(r"\breverse\b", name):
+    elif "reverse" in name:
         in_title.add("reverse")
-    elif re.search(r"\b(?:holo|holofoil)\b", name):
-        in_title.add("holo")
-    elif re.search(r"\bfoil\b", name):
-        in_title.add("foil")
+    elif "holo" in name:
+        in_title.add("foil" if re.search(r"\bfoil\b", fold(title)) else "holo")
     # célula vazia não afirma nada: vale o que o título disser; sem dizer nada, o padrão
     named = [PREDICATES[k] for k in kinds]
     against = [PREDICATES[k] for k in in_title]
@@ -140,7 +121,7 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
         possible = {s for s in todos if any(PREDICATES[k](s.lower()) for k in kinds)}
         if not possible and kinds == {"padrao"} and len(todos) == 1:
             possible = todos                                   # produto de acabamento único
-    if re.search(r"\b(?:non|nao|sem) foil\b", name):   # o título nega o foil: não escolhe o subtipo Foil
+    if "nonholo" in name:                              # o título nega o foil: não escolhe o subtipo Foil
         possible = {s for s in possible if "foil" not in s.lower()}
     shown = "/".join(str(lab).strip() or "(vazio)" for lab in said) or "(sem célula)"
     if any(s == "?" or s.startswith("_") for s in todos):
@@ -173,23 +154,33 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
     return sub, reasons
 
 
-def check_entry(labels, title: str, entry: dict, indexes) -> tuple[str, list[str]]:
+def check_entry(labels, title: str, entry: dict, indexes, neutral: str = "") -> tuple[str, list[str]]:
     """`check` para o índice do Dragon Ball e do One Piece. Irmãos: mesmo grupo e número (starter deck
     reimprime o código com preço próprio); versão qualificada também se compara com os outros grupos."""
     qualified = bool(_qualifiers(entry["name"], ""))
+    key = entry.get("code") or entry.get("number")
+    iguais = [e for ix in indexes for group in (ix.get("by_group") or {}).values() for e in group
+              if e is not entry and (e.get("code") or e.get("number")) == key and e["cat"] == entry.get("cat")]
     siblings = [(e["name"], min(e["prices"].values()) if e["prices"] else None)
-                for ix in indexes for group in (ix.get("by_group") or {}).values() for e in group
-                if e is not entry and e["number"] == entry.get("number") and e["cat"] == entry.get("cat")
-                and (qualified or e["group_id"] == entry.get("group_id"))]
-    return check(labels, title, entry["name"], entry.get("subs", ()), entry["prices"], siblings, by_name=True)
+                for e in iguais if qualified or e["group_id"] == entry.get("group_id")]
+    return check(labels, title, entry["name"], entry.get("subs", ()), entry["prices"], siblings, by_name=True,
+                 neutral=f"{neutral} {entry.get('number') or ''} {entry.get('code') or ''}",
+                 unique=not any(e["group_id"] == entry.get("group_id") for e in iguais))
 
 
 # Planilha gravada por outra regra não diz se a linha passou por esta: refaça o scan (o arquivo fica).
-RULE_COLUMN, RULE = "Regra de versão", "r8"
+RULE_COLUMN, RULE = "Regra de versão", "r9"
 
 
-def require_rule(headers, strict: bool = False) -> None:
+def require_rule(headers, strict: bool = False, rows=()) -> None:
+    """`rows`: linhas consumidas; cada uma precisa ter sido gravada por esta regra."""
     hs = set(headers)
+    if RULE_COLUMN in hs:
+        i = list(headers).index(RULE_COLUMN)
+        outras = {str(r[i]) for r in rows if any(v not in (None, "") for v in r) and r[i] != RULE}
+        if outras:
+            raise ValueError(f'planilha com linha de outra regra de versão ({", ".join(sorted(outras))}): '
+                             "refaça o scan. O arquivo não foi alterado.")
     if RULE_COLUMN not in hs and (strict or hs & {"Match Status", "Subtipo", "A conferir"}):
         raise ValueError(
             f'planilha gravada antes da regra de versão atual (sem a coluna "{RULE_COLUMN}"): refaça o scan. '

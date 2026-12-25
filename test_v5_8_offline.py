@@ -2610,7 +2610,7 @@ def test_classify_myp_finish_vocab():
     def ref(label):
         return finish_rule.check([label], "Pika", "Pika", set(subs), subs)
     assert ref("Reverse Foil") == ("Reverse Holofoil", [finish_rule.REVERSE_DEARER])
-    assert ref("Full-Art") == ("Holofoil", [finish_rule.VERSION_DEARER])
+    assert "fullart" in ref("Full-Art")[1][0]        # r9: o produto não diz "full art"
     for label in ("", "Normal", "Foil"):
         assert "mais de um acabamento" in ref(label)[1][0], label
     for label in ("Altered Art", "Promo Stamp", "Cosmos Holo"):

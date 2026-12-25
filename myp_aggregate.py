@@ -161,7 +161,7 @@ def load_chunk_cards(xlsx_path: Path) -> list[CardData]:
             return cards
         headers = list(rows[0])
         require_new_margin(headers)
-        finish_rule.require_rule(headers)
+        finish_rule.require_rule(headers, rows=rows[1:])
         for r in rows[1:]:
             card = card_from_row(headers, r)
             if card:
