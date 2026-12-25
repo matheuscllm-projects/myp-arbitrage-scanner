@@ -151,7 +151,7 @@ TCGCSV_OP_BASE = "https://tcgcsv.com/tcgplayer"
 MARGIN_THRESHOLD_OP = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_OP = 50.0      # piso canônico de singles da frota
 
-OP_CHECKPOINT_VERSION = 3  # 3: regra única de acabamento/versão (finish_rule)
+OP_CHECKPOINT_VERSION = 4  # 4: termos de versão novos (finish_rule)
 
 # Campo "Código" da página de produto One Piece (sonda 2026-08-09):
 #   "one_op17_op17-001"    (edição + código da carta)

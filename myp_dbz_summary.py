@@ -204,6 +204,7 @@ def build_markdown(xlsx: str, output: str, run_id: str = "",
     lines.append(f"# MYP Scan DRAGON BALL — {today}")
     lines.append("")
     lines.extend(status_banner(xlsx_path))
+    lines.extend(["> " + finish_rule.NO_SALES_CHECK, ""])
     fx = summary_data.get("FX USD→BRL")
     lines.append(
         f"**Cards EN NM ≥ piso:** {len(all_cards) + len(semref)} "

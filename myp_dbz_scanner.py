@@ -129,7 +129,7 @@ TCGCSV_DBZ_USER_AGENT = (
 MARGIN_THRESHOLD_DBZ = 0.30   # 30% margem mínima SOBRE A VENDA (fração interna)
 MIN_PRICE_BRL_DBZ = 50.0      # piso canônico de singles da frota
 
-DBZ_CHECKPOINT_VERSION = 3  # 3: regra única de acabamento/versão (finish_rule)
+DBZ_CHECKPOINT_VERSION = 4  # 4: termos de versão novos (finish_rule)
 
 # Código de carta DBZ: prefixo alfa (+dígitos de set) + hífen + número
 # (+ sufixo de letra). Ex.: FB01-001, FS06-15, BT31-055, P-001, EX23-01.

@@ -45,6 +45,7 @@ from bs4 import BeautifulSoup
 
 from myp_arbitrage_scanner import MYPScraper, TCG_SUSPECT_RATIO_THRESHOLD
 from margin import COL_MARGEM, COL_ROI
+import finish_rule
 
 logging.basicConfig(
     level=logging.INFO,
@@ -95,6 +96,7 @@ def revalidate(input_xlsx: Path, output_xlsx: Path, delay: float = 1.5):
 
     deals_ws = wb_in["🔥 Deals"]
     headers = [c.value for c in next(deals_ws.iter_rows(min_row=1, max_row=1))]
+    finish_rule.require_rule(headers, strict=True)
     url_idx = headers.index("URL")
     name_idx = headers.index("Card Name")
     status_idx = headers.index("Match Status") if "Match Status" in headers else None

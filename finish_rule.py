@@ -36,11 +36,16 @@ PREDICATES = {
     "holo": lambda s: ("holofoil" in s and "reverse" not in s) or s == "foil",
 }
 
+# A referência é o preço do TCGplayer; o scanner não confere vendas recentes (mesmo texto da Liga).
+NO_SALES_CHECK = "Preço de referência sem checagem de vendas recentes"
+
 # Termo que muda a versão: vale se o produto casado não o tiver no nome.
+# shortcut: lista fechada (nomes do tcgcsv guardados nos testes e no parecer); termo novo sem "(...)" passa,
+# revisar quando houver o catálogo inteiro.
 _TERM_RE = re.compile(
     r"\b(cosmos|cracked ice|stamp|master ball|poke ball|energy symbol|prize pack|staff|winner|finalist|judge|"
     r"prerelease|parallel|manga|jumbo|oversize|shadowless|league|exclusive|mirror|altered|error|misprint|"
-    r"1st edition)\b")
+    r"1st edition|gold|box topper|championships?|anniversary|galaxy|spr|wanted poster|metal card)\b")
 
 
 # Mesma versão com dois nomes (MYP "Alternate Art" = TCGplayer "Parallel").
@@ -95,6 +100,8 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
     if unknown:
         reasons.append("rótulo de acabamento desconhecido: '" + "', '".join(unknown) + "'")
     extra = version_terms(title, *said) - version_terms(product_name)
+    # "#2.2" é um identificador inteiro, não o número da carta
+    extra |= set(re.findall(r"#\s?\d+\.\d+", " ".join(map(str, [title, *said]))))
     extra |= {q for q in _qualifiers(title, product_name) if q not in LABELS and not any(t in q for t in extra)}
     if extra:
         reasons.append("termo de versão sem preço próprio: " + ", ".join(sorted(extra)))
@@ -154,11 +161,9 @@ def check(labels, title: str, product_name: str, subs, priced: dict, siblings=()
         return "", reasons
     sub = min(pool, key=pool.get)
     base = _base(product_name)
-    # piso: o menor preço entre todos os acabamentos do produto e as versões comparadas. Das irmãs, só a
-    # qualificada se compara: a comum não cai porque existe uma versão barata com "(...)"
-    qualified, own = bool(_qualifiers(product_name, "")), fold(product_name)
-    same = [(n, p) for n, p in siblings
-            if (qualified and _base(n) == base) or own.startswith(fold(n) + " ")]
+    # piso: o menor preço entre todos os acabamentos do produto e as outras versões da mesma carta
+    own = fold(product_name)
+    same = [(n, p) for n, p in siblings if _base(n) == base or own.startswith(fold(n) + " ")]
     if any(p is None and not _qualifiers(n, "") for n, p in same):
         reasons.append("versão comum da mesma carta sem preço no dia: não dá para comparar")
     if pool[sub] > min([*priced.values(), *(p for _n, p in same if p is not None)]):
@@ -180,12 +185,12 @@ def check_entry(labels, title: str, entry: dict, indexes) -> tuple[str, list[str
 
 
 # Planilha gravada por outra regra não diz se a linha passou por esta: refaça o scan (o arquivo fica).
-RULE_COLUMN, RULE = "Regra de versão", "r7"
+RULE_COLUMN, RULE = "Regra de versão", "r8"
 
 
-def require_rule(headers) -> None:
+def require_rule(headers, strict: bool = False) -> None:
     hs = set(headers)
-    if RULE_COLUMN not in hs and hs & {"Match Status", "Subtipo", "A conferir"}:
+    if RULE_COLUMN not in hs and (strict or hs & {"Match Status", "Subtipo", "A conferir"}):
         raise ValueError(
             f'planilha gravada antes da regra de versão atual (sem a coluna "{RULE_COLUMN}"): refaça o scan. '
             "O arquivo não foi alterado.")

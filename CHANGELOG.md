@@ -1,5 +1,15 @@
 # Changelog
 
+## Aviso de vendas, carta comum x versão e termos novos (2026-12-24)
+
+Testes em `test_r8_2026_12_24.py` (offline).
+- As três entregas avisam no topo: "Preço de referência sem checagem de vendas recentes".
+- **Corrige a entrada abaixo:** a carta comum mais cara que uma versão "(...)" da mesma carta agora vai a conferir.
+- Termos novos: Gold, Box Topper, Championship, Anniversary, Galaxy, SPR, Wanted Poster, Metal Card. A lista
+  continua fechada. Variação numerada ("#2.2") também vai a conferir.
+- O terminal não chama de DEAL a linha abaixo do corte. `scripts/revalidate_deals.py` recusa planilha sem a
+  coluna da regra.
+
 ## Uma regra só de acabamento e versão nos três jogos (2026-12-24)
 
 Testes em `test_r7_2026_12_24.py` (offline). A decisão limpa/a conferir mora em `finish_rule.py`,

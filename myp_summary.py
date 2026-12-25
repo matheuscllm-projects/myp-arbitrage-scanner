@@ -382,6 +382,7 @@ def build_markdown(xlsx: str, output: str, scan_type: str,
     lines.append(f"# MYP Scan {scan_type_label} — {today}")
     lines.append("")
     lines.extend(status_banner(xlsx_path))
+    lines.extend(["> " + finish_rule.NO_SALES_CHECK, ""])
 
     # Stats line
     total = summary_data.get("Total EN Cards", len(all_cards))

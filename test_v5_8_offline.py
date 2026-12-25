@@ -2710,8 +2710,9 @@ def test_quote_mew_metal_card():
     sufixo ' - NNN/MMM' no MEIO do nome não impede o match exato."""
     sc = _variants_scraper(MEW)
     q = sc._tcgcsv_quote("Mew ex (205/165)", MEW[1], [""])
+    # r8: a comum custa mais que a versão "(151 Metal Card)": a conferir
     assert (q["status"], q["product_id"], q["finish"], q["usd"]) == \
-        ("VERIFIED", 517051, "Holofoil", 27.81), q
+        ("REVIEW", 517051, "Holofoil", 27.81), q
     q = sc._tcgcsv_quote("Mew ex (151 Metal Card) (205/165)", MEW[1], [""])
     assert (q["status"], q["product_id"], q["usd"]) == ("VERIFIED", 519481, 22.86), q
     print("  Mew ex base × 151 Metal Card resolvidos pelo nome ✓")

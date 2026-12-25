@@ -327,7 +327,7 @@ ambas com a coluna **`Carta`** (nome + número) e a coluna **`Links`**
    v5.8.4). O motivo nasce num lugar só: `myp_summary.doubt_reasons`.
 
 Acabamento e versão são decididos num lugar só, `finish_rule.py`, nos três jogos: rótulo exato,
-subtipo sem preço conta, referência acima do acabamento mais barato do produto vai a conferir, termo de versão sem produto próprio vai a conferir. No consolidado a dúvida de
+subtipo sem preço conta, referência acima do acabamento mais barato do produto ou de outra versão da mesma carta vai a conferir, termo de versão sem produto próprio vai a conferir. No consolidado a dúvida de
 qualquer leitura vence, também com data; para limpá-la, releia a oferta numa pasta nova. Planilha sem a
 coluna "Regra de versão" é recusada: refaça o scan.
 

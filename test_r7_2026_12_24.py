@@ -99,7 +99,7 @@ def test_p1_versao_mais_cara(monkeypatch, jogo):
 
 @pytest.mark.parametrize("jogo", JOGOS)
 def test_carta_comum_de_acabamento_unico_fica_limpa(monkeypatch, jogo):
-    produtos = [("Goku", {"Normal": 3.0}), ("Goku (Parallel)", {"Normal": 1.0})]
+    produtos = [("Goku", {"Normal": 3.0}), ("Goku (Parallel)", {"Normal": 30.0})]   # versão barata derruba a comum: ver test_r8
     for rotulo in ("Normal", ""):
         assert _duvidas(monkeypatch, jogo, "Goku", produtos, rotulo=rotulo) == [], rotulo
 
@@ -229,7 +229,7 @@ VERSAO = ("Pikachu (Parallel)", {"Normal": 3.0})   # oferta R$100, câmbio 50: f
 @pytest.mark.parametrize("jogo", ["pokemon", "dbz", "op"])
 @pytest.mark.parametrize("produtos,titulo,limpa", [
     ([_base(1.0), VERSAO], "Pikachu", True), ([_base(1.0), VERSAO], "Pikachu (Parallel)", False),
-    ([_base(3.9), VERSAO], "Pikachu", True), ([_base(3.9), VERSAO], "Pikachu (Parallel)", True),
+    ([_base(3.9), VERSAO], "Pikachu", False), ([_base(3.9), VERSAO], "Pikachu (Parallel)", True),
     ([_base(None), VERSAO], "Pikachu (Parallel)", False), ([VERSAO], "Pikachu", False),
     ([VERSAO], "Pikachu (Parallel)", True)])
 def test_varios_produtos_no_mesmo_numero(monkeypatch, jogo, produtos, titulo, limpa):

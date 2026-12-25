@@ -109,7 +109,7 @@ MIN_EDITIONS_EXPECTED = 200      # v5.4 C2: catalog scrape sanity floor (~326 es
 # Guardas contra oferta falsa (valem para Pokémon, DBZ e One Piece):
 JUNK_RATIO = 0.5            # oferta MYP < 50% da ref = possível lixo → validar
 VOLATILE_REF_RATIO = 2.0    # ref vs menor anúncio TCG divergindo >2× → validar
-CHECKPOINT_VERSION = 5  # 5: regra única de acabamento/versão (finish_rule)
+CHECKPOINT_VERSION = 6  # 6: termos novos e comum mais cara que versão "(...)"
 # Checkpoint serve pra retomar a coleta EM ANDAMENTO, nunca a de outro dia: as
 # linhas restauradas saem com o preço (oferta, TCG e câmbio) de quando foram
 # lidas. Um grupo leva ~2h30; acima deste limite, `--resume` recomeça do zero.
@@ -2761,7 +2761,7 @@ class MYPScraper:
             self._stats["price_junk_flags"] += out[-1].flag_lixo
             self._stats["ref_volatile_flags"] += out[-1].flag_ref_volatil
             self._stats["en_truncation_risks"] += out[-1].en_truncation_risk
-            self._stats["finish_variant_deals"] += 1
+            self._stats["finish_variant_deals"] += margem_passa(margin, self.margin_threshold)
         return out
 
     # ── Main scan ────────────────────────────────────────────────────
@@ -3008,7 +3008,7 @@ class MYPScraper:
                 for extra in extras:
                     extra.edition_url = ed["url"]
                     self.cards.append(extra)
-                    if card_doubts(extra):
+                    if card_doubts(extra) or not margem_passa(extra.margin_pct, self.margin_threshold):
                         continue
                     log.info(f"  🔥 DEAL (outro acabamento: {extra.tcg_finish}): "
                              f"{extra.name} | EN NM: R${extra.myp_lowest_en_nm:,.2f} | "
